@@ -1,4 +1,1 @@
-"Dette er en test."
-print("erik")
-print("Mads er sej")
-print("asd")
+"Dette er en test af at bruge Branches."
