@@ -6,16 +6,14 @@ DATA_RAW = REPO_ROOT / "data" / "raw"
 DATA_PROCESSED = REPO_ROOT / "data" / "processed"
 OUTPUTS = REPO_ROOT / "outputs"
 
-# Your actual file names
-FUNDS_FILE = DATA_RAW / "Fund_level_data.xlsx"
+# File names in data/raw/
+FUNDS_FILE = DATA_RAW / "Fund_data.xlsx"
 MACRO_FILE = DATA_RAW / "Macro_data.xlsx"
+INDUSTRY_FILE = DATA_RAW / "PE_market_data.xlsx"  # <-- now included
 
-# You don't have industry data yet → set to None
-INDUSTRY_FILE = None
-
-# Exact column names from your Excel
+# Column names (must match Excel exactly)
 TARGET_COL = "NET IRR (%)"
-VINTAGE_COL = "VINTAGE / INCEPTION YEAR"
+VINTAGE_COL = "Vintage Year"  # <-- IMPORTANT: matches your preview output
 
 RANDOM_STATE = 42
 TEST_SIZE = 0.2
