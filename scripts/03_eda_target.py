@@ -1,70 +1,87 @@
-import pandas as pd
-import matplotlib.pyplot as plt
+from __future__ import annotations
+
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+
+# -------------------------
+# Config
+# -------------------------
 DATA_PATH = Path("data/processed/modeling_dataset.parquet")
 FIG_DIR = Path("outputs/eda/figures")
 TAB_DIR = Path("outputs/eda/tables")
 
-VINTAGE_COL = "VINTAGE / INCEPTION YEAR"
-IRR_COL = "NET IRR (%)"
-STRATEGY_COL = "STRATEGY"
+YEAR_COL = "Vintage Year"
+STRAT_COL = "STRATEGY"
+TARGET_COL = "NET IRR (%)"
+
+MIN_VINTAGE = 1993
+
+WINSOR_LO = 0.01
+WINSOR_HI = 0.99
 
 
-def winsorize(s: pd.Series, p_low: float = 0.01, p_high: float = 0.99) -> pd.Series:
+def _winsorize_series(s: pd.Series, lo: float = WINSOR_LO, hi: float = WINSOR_HI) -> pd.Series:
     try:
-        lo = s.quantile(p_low)
-        hi = s.quantile(p_high)
-        return s.clip(lower=lo, upper=hi)
+        s_num = pd.to_numeric(s, errors="coerce")
+        q_lo = s_num.quantile(lo)
+        q_hi = s_num.quantile(hi)
+        return s_num.clip(lower=q_lo, upper=q_hi)
     except Exception as e:
-        print(f"winsorize failed: {e}")
+        print(f"_winsorize_series failed: {e}")
         raise
 
 
-def scatter_by_strategy(df: pd.DataFrame, y_col: str, title: str, out_path: Path) -> None:
-    """
-    Scatter plot:
-    X = Vintage Year
-    Y = IRR
-    Colored by STRATEGY
-    """
+def _scatter_irr_by_strategy(
+    df: pd.DataFrame,
+    title: str,
+    out_path: Path,
+    year_col: str = YEAR_COL,
+    y_col: str = TARGET_COL,
+    strat_col: str = STRAT_COL,
+) -> None:
     try:
-        plot_df = df[[VINTAGE_COL, STRATEGY_COL, y_col]].dropna().copy()
+        # Keep only needed cols + clean
+        tmp = df[[year_col, strat_col, y_col]].copy()
+        tmp[year_col] = pd.to_numeric(tmp[year_col], errors="coerce")
+        tmp[y_col] = pd.to_numeric(tmp[y_col], errors="coerce")
+        tmp = tmp.dropna(subset=[year_col, strat_col, y_col])
 
-        strategies = sorted(plot_df[STRATEGY_COL].unique().tolist())
+        # Sort strategies by count for a stable legend order
+        strat_order = (
+            tmp[strat_col]
+            .value_counts()
+            .index
+            .tolist()
+        )
 
         plt.figure(figsize=(12, 6))
-        ax = plt.gca()
 
-        for s in strategies:
-            sub = plot_df.loc[plot_df[STRATEGY_COL] == s]
-            ax.scatter(
-                sub[VINTAGE_COL].values,
-                sub[y_col].values,
+        for s in strat_order:
+            sub = tmp[tmp[strat_col] == s]
+            plt.scatter(
+                sub[year_col],
+                sub[y_col],
                 s=18,
-                alpha=0.75,
+                alpha=0.7,
                 label=str(s),
             )
 
-        ax.set_title(title)
-        ax.set_xlabel("Vintage Year")
-        ax.set_ylabel("NET IRR (%)")
-
-        # Legend on right side
-        ax.legend(
-            title="Strategy",
-            loc="center left",
-            bbox_to_anchor=(1.02, 0.5),
-            borderaxespad=0.0,
-            frameon=True,
-        )
-
+        plt.title(title)
+        plt.xlabel("Vintage Year")
+        plt.ylabel(y_col)
+        plt.legend(title="Strategy", bbox_to_anchor=(1.02, 1), loc="upper left")
         plt.tight_layout()
-        plt.savefig(out_path, bbox_inches="tight")
+        plt.savefig(out_path, dpi=200)
         plt.close()
 
+        print(f"Saved: {out_path}")
+
     except Exception as e:
-        print(f"scatter_by_strategy failed: {e}")
+        print(f"_scatter_irr_by_strategy failed: {e}")
         raise
 
 
@@ -75,42 +92,51 @@ def main() -> None:
 
         df = pd.read_parquet(DATA_PATH)
 
-        df = df[[VINTAGE_COL, STRATEGY_COL, IRR_COL]].dropna().copy()
+        # --- Filter to Vintage Year >= 1993 ---
+        if YEAR_COL not in df.columns:
+            raise KeyError(f"Missing '{YEAR_COL}' in dataset. Found: {list(df.columns)[:30]} ...")
 
-        # ---- Summary Table by Strategy ----
+        df = df.copy()
+        df[YEAR_COL] = pd.to_numeric(df[YEAR_COL], errors="coerce")
+        df = df[df[YEAR_COL] >= MIN_VINTAGE].copy()
+
+        # Keep relevant columns
+        req = [STRAT_COL, TARGET_COL, YEAR_COL]
+        missing = [c for c in req if c not in df.columns]
+        if missing:
+            raise KeyError(f"Missing required columns: {missing}. Found: {list(df.columns)[:30]} ...")
+
+        df_plot = df[req].dropna().copy()
+
+        # ---- Summary table by Strategy ----
         summary = (
-            df.groupby(STRATEGY_COL)[IRR_COL]
+            df_plot.groupby(STRAT_COL)[TARGET_COL]
             .agg(count="count", mean="mean", median="median", std="std", min="min", max="max")
             .sort_values("count", ascending=False)
         )
-        summary.to_csv(TAB_DIR / "irr_by_strategy_summary.csv")
-
-        print("\nSummary statistics by strategy:")
+        summary.to_csv(TAB_DIR / f"irr_by_strategy_summary_{MIN_VINTAGE}_onward.csv")
+        print("\nSummary statistics by strategy (filtered):")
         print(summary)
 
-        # ---- Scatter 1: Raw IRR ----
-        scatter_by_strategy(
-            df=df,
-            y_col=IRR_COL,
-            title="NET IRR (%) by Vintage Year (Raw)",
-            out_path=FIG_DIR / "irr_scatter_by_strategy_raw.png",
+        # ---- Scatter plot (raw) ----
+        _scatter_irr_by_strategy(
+            df_plot,
+            title=f"Net IRR by Vintage Year and Strategy (Raw, {MIN_VINTAGE}+)",
+            out_path=FIG_DIR / f"scatter_plot_raw_{MIN_VINTAGE}_onward.png",
         )
-        print("Saved:", FIG_DIR / "irr_scatter_by_strategy_raw.png")
 
-        # ---- Scatter 2: Winsorized IRR ----
-        df_w = df.copy()
-        df_w["IRR_winsorized"] = winsorize(df_w[IRR_COL], 0.01, 0.99)
+        # ---- Scatter plot (winsorized) ----
+        df_w = df_plot.copy()
+        df_w[TARGET_COL] = _winsorize_series(df_w[TARGET_COL], WINSOR_LO, WINSOR_HI)
 
-        scatter_by_strategy(
-            df=df_w,
-            y_col="IRR_winsorized",
-            title="NET IRR (%) by Vintage Year (Winsorized 1% / 99%)",
-            out_path=FIG_DIR / "irr_scatter_by_strategy_winsorized.png",
+        _scatter_irr_by_strategy(
+            df_w,
+            title=f"Net IRR by Vintage Year and Strategy (Winsorized, {MIN_VINTAGE}+)",
+            out_path=FIG_DIR / f"scatter_plot_wind_{MIN_VINTAGE}_onward.png",
         )
-        print("Saved:", FIG_DIR / "irr_scatter_by_strategy_winsorized.png")
 
     except Exception as e:
-        print(e)
+        print(f"03_eda_target failed: {e}")
         raise
 
 

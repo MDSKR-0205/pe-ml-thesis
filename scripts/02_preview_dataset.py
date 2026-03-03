@@ -1,38 +1,17 @@
 import pandas as pd
-from pathlib import Path
 
-DATA_PATH = Path("data/processed/modeling_dataset.parquet")
-# If you saved CSV instead, use:
-# DATA_PATH = Path("data/processed/modeling_dataset.csv")
+fund = pd.read_excel("data/raw/Fund_data.xlsx")
+macro = pd.read_excel("data/raw/Macro_data.xlsx")
+pe = pd.read_excel("data/raw/PE_market_data.xlsx")
 
-def main() -> None:
-    try:
-        if not DATA_PATH.exists():
-            raise FileNotFoundError(f"Dataset not found: {DATA_PATH}")
+merged = fund.merge(macro, on="Vintage Year", how="left")
+merged = merged.merge(pe, on="Vintage Year", how="left")
 
-        if DATA_PATH.suffix == ".parquet":
-            df = pd.read_parquet(DATA_PATH)
-        else:
-            df = pd.read_csv(DATA_PATH)
+print("\nFUND columns:")
+print(list(fund.columns))
 
-        print("\nShape:")
-        print(df.shape)
+print("\nMACRO columns:")
+print(list(macro.columns))
 
-        print("\nColumns:")
-        print(df.columns.tolist())
-
-        print("\nFirst 5 rows:")
-        print(df.head())
-
-        print("\nData types:")
-        print(df.dtypes)
-
-        print("\nTop 15 missing-value columns:")
-        print(df.isna().sum().sort_values(ascending=False).head(15))
-
-    except Exception as e:
-        print(e)
-        raise
-
-if __name__ == "__main__":
-    main()
+print("\nPE MARKET columns:")
+print(list(pe.columns))
