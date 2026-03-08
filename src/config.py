@@ -9,11 +9,21 @@ OUTPUTS = REPO_ROOT / "outputs"
 # File names in data/raw/
 FUNDS_FILE = DATA_RAW / "Fund_data.xlsx"
 MACRO_FILE = DATA_RAW / "Macro_data.xlsx"
-INDUSTRY_FILE = DATA_RAW / "PE_market_data.xlsx"  # <-- now included
+INDUSTRY_FILE = DATA_RAW / "PE_market_data.xlsx"
+ANON_FEES_FILE = DATA_RAW / "PE_anonymized_data.xlsx"
 
-# Column names (must match Excel exactly)
+# Processed modeling dataset
+MODELING_DATA_FILE = DATA_PROCESSED / "modeling_dataset.parquet"
+
+# Column names
 TARGET_COL = "NET IRR (%)"
-VINTAGE_COL = "Vintage Year"  # <-- IMPORTANT: matches your preview output
+VINTAGE_COL = "Vintage Year"
+STRATEGY_COL = "STRATEGY"
+REGION_COL = "REGION"
+
+# Fee variable columns
+MGMT_FEE_COL = "MGMT FEE RATE"
+CARRY_COL = "CARRIED INTEREST"
 
 RANDOM_STATE = 42
 TEST_SIZE = 0.2
