@@ -1,3 +1,27 @@
+"""
+12_eda_pe_market_hist.py
+
+Exploratory diagnostics for private equity market variables.
+
+The script:
+• Loads the final modeling dataset
+• Restricts the sample to Vintage Year >= 1993
+• Collapses PE market variables to one observation per vintage year
+• Produces histograms for raw and log(1+x) transformations
+• Computes skewness diagnostics to assess whether log transformations are appropriate
+
+Outputs:
+
+    outputs/eda/pe_market/
+        ├─ pe_market_log_diagnostics.csv
+        └─ histograms/
+            ├─ *__raw.png
+            └─ *__log1p.png
+
+Run from terminal:
+
+    python -m scripts.12_eda_pe_market_hist
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -7,17 +31,19 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
+from src.config import MODELING_DATA_FILE, VINTAGE_COL
+
 
 # -------------------------
 # Config
 # -------------------------
-DATA_PATH = Path("data/processed/modeling_dataset.parquet")
+DATA_PATH = MODELING_DATA_FILE
 
 OUT_DIR = Path("outputs/eda/pe_market")
 FIG_DIR = OUT_DIR / "histograms"
 
-YEAR_COL = "Vintage Year"
-MIN_VINTAGE = 1993  # change if needed
+YEAR_COL = VINTAGE_COL
+MIN_VINTAGE = 1993
 
 PE_VARS = [
     "Deal_count_EA",
@@ -200,7 +226,8 @@ def main() -> None:
         print("\nDone.")
 
     except Exception as e:
-        print(f"04_eda_pe_market_histograms failed: {e}")
+        print("12_eda_pe_market_hist failed:")
+        print(e)
         raise
 
 
