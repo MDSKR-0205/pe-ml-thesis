@@ -1,7 +1,5 @@
 import pandas as pd
-from src.config import MODELING_DATA_FILE
 
-df = pd.read_parquet(MODELING_DATA_FILE)
+df = pd.read_excel("data/raw/Fund_data.xlsx")
 
-print(df["NET IRR (%)"].describe())
-print(df["NET IRR (%)"].min(), df["NET IRR (%)"].max())
+print(df["CORE INDUSTRIES"].nunique())
