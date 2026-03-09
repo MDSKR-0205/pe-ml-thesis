@@ -1,29 +1,34 @@
 """
-05b_align_macro_pe_variables.py
+02_align_region_variables.py
 
-Creates region-aligned macro and PE market variables so that each fund
-observation receives the correct regional value.
+Creates region-aligned macro and private equity market variables so that
+ each fund observation receives the correct regional value based on REGION.
 
-Example:
+Examples:
     REAL_GDP_GROWTH_region =
-        REAL_US_GDP_GROWTH if region == NA
-        REAL_EU_GDP_GROWTH if region == EU
+        REAL_US_GDP_GROWTH if REGION == North America
+        REAL_EU_GDP_GROWTH if REGION == Europe
 
-Outputs updated modeling_dataset.parquet
+    Deal_count_region =
+        Deal_count_NA if REGION == North America
+        Deal_count_EA if REGION == Europe
+
+This script updates:
+
+    data/processed/modeling_dataset.parquet
+
+Run from terminal:
+
+    python -m scripts.02_align_region_variables
 """
 
-from pathlib import Path
 import pandas as pd
 import numpy as np
 
-
-DATA_PATH = Path("data/processed/modeling_dataset.parquet")
-OUT_PATH = Path("data/processed/modeling_dataset.parquet")
-
-REGION_COL = "REGION"  # change if needed
+from src.config import MODELING_DATA_FILE, REGION_COL
 
 
-def align_var(df, us_col, eu_col, new_col):
+def align_var(df: pd.DataFrame, us_col: str, eu_col: str, new_col: str) -> pd.DataFrame:
 
     cond_na = df[REGION_COL] == "North America"
     cond_eu = df[REGION_COL] == "Europe"
@@ -37,9 +42,9 @@ def align_var(df, us_col, eu_col, new_col):
     return df
 
 
-def main():
+def main() -> None:
 
-    df = pd.read_parquet(DATA_PATH)
+    df = pd.read_parquet(MODELING_DATA_FILE)
 
     # -------------------
     # Macro variables
@@ -107,9 +112,9 @@ def main():
                    "Dry_powder_sum_region")
 
 
-    df.to_parquet(OUT_PATH, index=False)
+    df.to_parquet(MODELING_DATA_FILE, index=False)
 
-    print("Aligned variables created and dataset updated.")
+    print("Aligned regional variables created and dataset updated.")
 
 
 if __name__ == "__main__":
