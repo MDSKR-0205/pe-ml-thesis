@@ -6,7 +6,7 @@ modeling dataset.
 
 The script:
 • Loads the final modeling dataset
-• Restricts the sample to Vintage Year >= 1993
+• Restricts the sample to Vintage Year between 1988 and 2020
 • Collapses the fund-level dataset to one observation per vintage year
 • Produces grouped time-series plots for key macro variables
 
@@ -15,6 +15,7 @@ Outputs:
     outputs/eda/macro_plots/
         ├─ Equity_Returns.png
         ├─ Bond_Yields.png
+        ├─ Bond_Yields_First_Difference.png
         ├─ Credit_Spreads.png
         ├─ GDP_Growth.png
         └─ Inflation.png
@@ -31,17 +32,18 @@ from pathlib import Path
 import pandas as pd
 import matplotlib.pyplot as plt
 
-from src.config import MODELING_DATA_FILE, VINTAGE_COL
+from src.config import MACRO_FILE, VINTAGE_COL
 
 
 # -------------------------
 # Config
 # -------------------------
-DATA_PATH = MODELING_DATA_FILE
+DATA_PATH = MACRO_FILE
 OUT_DIR = Path("outputs/eda/macro_plots")
 
 YEAR_COL = VINTAGE_COL
-MIN_VINTAGE = 1993
+MIN_VINTAGE = 1988
+MAX_VINTAGE = 2020
 
 GROUPS = {
     "Equity_Returns": [
@@ -51,6 +53,10 @@ GROUPS = {
     "Bond_Yields": [
         "10Y_US_TBILL",
         "10Y_EA_TBILL",
+    ],
+    "Bond_Yields_First_Difference": [
+        "10Y_US_TBILL_DIFF",
+        "10Y_EA_TBILL_DIFF",
     ],
     "Credit_Spreads": [
         "ICE_BofA_US",
@@ -127,7 +133,7 @@ def main() -> None:
     try:
         OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-        df = pd.read_parquet(DATA_PATH)
+        df = pd.read_excel(DATA_PATH)
 
         if YEAR_COL not in df.columns:
             raise KeyError(f"Missing '{YEAR_COL}' in dataset. Found: {list(df.columns)[:40]} ...")
@@ -136,19 +142,14 @@ def main() -> None:
         df = df.copy()
         df[YEAR_COL] = pd.to_numeric(df[YEAR_COL], errors="coerce")
         df = df.dropna(subset=[YEAR_COL])
-        df = df[df[YEAR_COL] >= MIN_VINTAGE].copy()
+        df = df[(df[YEAR_COL] >= MIN_VINTAGE) & (df[YEAR_COL] <= MAX_VINTAGE)].copy()
 
-        # Collapse to one row per year (macro variables should be identical within year)
-        # If there are duplicates (fund-level dataset), take first.
-        df_year = df.groupby(YEAR_COL, as_index=False).first()
-        df_year = df_year.sort_values(YEAR_COL).reset_index(drop=True)
-
-        print(f"Years in plot sample: {int(df_year[YEAR_COL].min())} to {int(df_year[YEAR_COL].max())}")
-        print(f"Unique years: {df_year.shape[0]}")
+        print(f"Years in plot sample: {int(df[YEAR_COL].min())} to {int(df[YEAR_COL].max())}")
+        print(f"Observations: {df.shape[0]}")
 
         for group_name, cols in GROUPS.items():
             try:
-                out_path = _plot_group(df_year, group_name, cols)
+                out_path = _plot_group(df, group_name, cols)
                 if out_path is not None:
                     print(f"Saved: {out_path}")
             except Exception as e:

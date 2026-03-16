@@ -6,7 +6,7 @@ def read_excel(path: Path) -> pd.DataFrame:
     try:
         if not path.exists():
             raise FileNotFoundError(f"File not found: {path}")
-        return pd.read_excel(path)
+        return pd.read_excel(path, keep_default_na=False, na_values=[""])
     except Exception as e:
         print(f"Error reading Excel {path}: {e}")
         raise

@@ -46,6 +46,9 @@ YEAR_COL = VINTAGE_COL
 
 MAX_LAG = 4
 
+# Offset for reporting lag relative to information available before the vintage year
+REPORT_LAG_OFFSET = 1  # so lag0 -> lag1 relative to vintage year
+
 # Compare lags on the same set of observations (recommended)
 USE_COMMON_SAMPLE = True
 
@@ -264,6 +267,9 @@ def main() -> None:
 
         results = pd.DataFrame(rows)
 
+        # Report lag relative to information available before the vintage year
+        results["lag_report"] = results["lag"] + REPORT_LAG_OFFSET
+
         # -------------------------
         # Choose lag per variable using ΔBIC rule
         # -------------------------
@@ -275,6 +281,7 @@ def main() -> None:
             chosen_rows.append(chosen)
 
         best = pd.DataFrame(chosen_rows).reset_index(drop=True)
+        best["lag_report"] = best["lag"] + REPORT_LAG_OFFSET
         best["sig"] = best["p"].apply(_sigstars)
 
         # -------------------------
@@ -335,7 +342,8 @@ def main() -> None:
         print(f"\nLag rule: choose lag k only if BIC_k <= BIC_0 - {BIC_IMPROVEMENT_THRESHOLD:.1f}, else lag 0.\n")
 
         print("Chosen lag per variable (ΔBIC rule):")
-        show_cols = ["group", "variable", "lag", "n", "coef", "t", "p", "sig", "r2", "aic", "bic"]
+        print("Note: lag_report = years prior to vintage year (1 = t-1, 2 = t-2, etc.)")
+        show_cols = ["group", "variable", "lag_report", "n", "coef", "t", "p", "sig", "r2", "aic", "bic"]
         print(best[show_cols].sort_values(["group", "variable"]).to_string(index=False))
 
         print("\nDone.")
