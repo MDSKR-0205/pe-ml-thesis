@@ -1,12 +1,13 @@
 """
 01_build.py
 
-Builds the base modeling dataset from the raw input files.
+Thin runner script for building the thesis modeling dataset.
 
 Run from terminal:
 
-python -m scripts.01_build
+    python -m scripts.01_build
 """
+
 from src.build_dataset import run_build
 
 

@@ -1,6 +1,6 @@
 import pandas as pd
 
-from .config import DATA_PROCESSED, FUNDS_FILE, MACRO_FILE, INDUSTRY_FILE, TARGET_COL, VINTAGE_COL
+from .config import DATA_PROCESSED, FUNDS_FILE, MACRO_FILE, PE_MARKET_FILE, TARGET_COL, VINTAGE_COL
 from .io import read_excel, write_parquet
 from .validate import require_columns, require_unique, coerce_numeric
 
@@ -35,6 +35,23 @@ def _coerce_year_int(df: pd.DataFrame, col: str, name: str) -> pd.DataFrame:
         return out
     except Exception as e:
         print(f"Error coercing {name}.{col} to int: {e}")
+        raise
+
+
+def _restore_literal_none_labels(df: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+    """
+    Restore missing values in selected categorical columns as the literal string
+    "None". This is used when Excel text values like "None" are parsed as NA
+    during import, but should be treated as a valid category label.
+    """
+    try:
+        out = df.copy()
+        for col in columns:
+            if col in out.columns:
+                out[col] = out[col].where(~out[col].isna(), "None")
+        return out
+    except Exception as e:
+        print(f"_restore_literal_none_labels failed: {e}")
         raise
 
 
@@ -79,14 +96,21 @@ def _enforce_fund_number_consistency(df: pd.DataFrame) -> pd.DataFrame:
 def build_modeling_dataset() -> pd.DataFrame:
     """
     Builds a single modeling dataset by merging fund-level yearly data
-    with yearly macro variables (and optional industry variables) on Vintage Year.
+    with yearly macro and PE market variables on Vintage Year.
     """
     try:
         funds = read_excel(FUNDS_FILE)
         macro = read_excel(MACRO_FILE)
+        pe_market = read_excel(PE_MARKET_FILE)
+
+        # Remove fund observations with missing STRATEGY
+        if "STRATEGY" in funds.columns:
+            funds = funds[funds["STRATEGY"].notna()].copy()
 
         funds = _rename_year_to_vintage(funds)
+        funds = _restore_literal_none_labels(funds, ["Secondary industry"])
         macro = _rename_year_to_vintage(macro)
+        pe_market = _rename_year_to_vintage(pe_market)
 
         require_columns(funds, [VINTAGE_COL, TARGET_COL], "funds")
         funds = coerce_numeric(funds, TARGET_COL, "funds")
@@ -99,19 +123,13 @@ def build_modeling_dataset() -> pd.DataFrame:
         macro = _coerce_year_int(macro, VINTAGE_COL, "macro")
         require_unique(macro, VINTAGE_COL, "macro")
 
-        df = funds.merge(macro, on=VINTAGE_COL, how="left")
+        require_columns(pe_market, [VINTAGE_COL], "pe_market")
+        pe_market = _coerce_year_int(pe_market, VINTAGE_COL, "pe_market")
+        require_unique(pe_market, VINTAGE_COL, "pe_market")
 
-        # Industry is optional until available
-        if INDUSTRY_FILE is not None:
-            try:
-                industry = read_excel(INDUSTRY_FILE)
-                industry = _rename_year_to_vintage(industry)
-                require_columns(industry, [VINTAGE_COL], "industry")
-                industry = _coerce_year_int(industry, VINTAGE_COL, "industry")
-                require_unique(industry, VINTAGE_COL, "industry")
-                df = df.merge(industry, on=VINTAGE_COL, how="left")
-            except Exception as e:
-                print(f"Industry merge skipped (missing/invalid file): {e}")
+        df = funds.merge(macro, on=VINTAGE_COL, how="left")
+        df = df.merge(pe_market, on=VINTAGE_COL, how="left")
+
 
         return df
     except Exception as e:

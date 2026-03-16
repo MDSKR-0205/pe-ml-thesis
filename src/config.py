@@ -9,7 +9,7 @@ OUTPUTS = REPO_ROOT / "outputs"
 # File names in data/raw/
 FUNDS_FILE = DATA_RAW / "Fund_data.xlsx"
 MACRO_FILE = DATA_RAW / "Macro_data.xlsx"
-INDUSTRY_FILE = DATA_RAW / "PE_market_data.xlsx"
+PE_MARKET_FILE = DATA_RAW / "PE_market_data.xlsx"
 ANON_FEES_FILE = DATA_RAW / "PE_anonymized_data.xlsx"
 
 # Processed modeling dataset
@@ -19,7 +19,7 @@ MODELING_DATA_FILE = DATA_PROCESSED / "modeling_dataset.parquet"
 TARGET_COL = "NET IRR (%)"
 VINTAGE_COL = "Vintage Year"
 STRATEGY_COL = "STRATEGY"
-REGION_COL = "REGION"
+REGION_COL = "GEOGRAPHIC FOCUS (Region)"
 
 # Fee variable columns
 MGMT_FEE_COL = "MGMT FEE RATE"
