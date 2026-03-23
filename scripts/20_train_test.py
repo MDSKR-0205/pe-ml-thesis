@@ -13,13 +13,28 @@ VINTAGE_COL = "Vintage Year"
 MIN_VINTAGE = 1993
 TEST_SIZE = 0.2
 RANDOM_STATE = 42
-BINARY_THRESHOLD = 8.0
+BINARY_THRESHOLD = 7.7
 
 
 def _validate_columns(df, cols, label):
     missing = [col for col in cols if col not in df.columns]
     if missing:
         raise KeyError("Missing {0} columns: {1}".format(label, missing))
+
+
+def _describe_target(series):
+    values = pd.to_numeric(series, errors="coerce").dropna()
+
+    return {
+        "n": int(values.shape[0]),
+        "mean": float(values.mean()),
+        "std": float(values.std()),
+        "min": float(values.min()),
+        "p25": float(values.quantile(0.25)),
+        "median": float(values.median()),
+        "p75": float(values.quantile(0.75)),
+        "max": float(values.max()),
+    }
 
 
 def main():
@@ -59,6 +74,11 @@ def main():
     train_binary_path = OUT_DIR / "train_binary.parquet"
     test_binary_path = OUT_DIR / "test_binary.parquet"
     metadata_path = OUT_DIR / "train_test_metadata.txt"
+    target_stats_path = OUT_DIR / "target_descriptive_stats.csv"
+
+    full_target_stats = _describe_target(df[TARGET_COL])
+    train_target_stats = _describe_target(train_df[TARGET_COL])
+    test_target_stats = _describe_target(test_df[TARGET_COL])
 
     train_df.to_parquet(train_path, index=False)
     test_df.to_parquet(test_path, index=False)
@@ -76,6 +96,14 @@ def main():
         fh.write("Train observations: {0}\n".format(train_df.shape[0]))
         fh.write("Test observations: {0}\n".format(test_df.shape[0]))
         fh.write("\n")
+        fh.write("Descriptive statistics for {0}\n".format(TARGET_COL))
+        fh.write("Full sample min: {0:.6f}\n".format(full_target_stats["min"]))
+        fh.write("Full sample max: {0:.6f}\n".format(full_target_stats["max"]))
+        fh.write("Train min: {0:.6f}\n".format(train_target_stats["min"]))
+        fh.write("Train max: {0:.6f}\n".format(train_target_stats["max"]))
+        fh.write("Test min: {0:.6f}\n".format(test_target_stats["min"]))
+        fh.write("Test max: {0:.6f}\n".format(test_target_stats["max"]))
+        fh.write("\n")
         fh.write("Target: {0}\n".format(TARGET_BINARY_COL))
         fh.write("Target type: binary\n")
         fh.write("Binary benchmark: > {0}\n".format(BINARY_THRESHOLD))
@@ -86,12 +114,24 @@ def main():
         fh.write("Train binary share of 1s: {0:.4f}\n".format(train_binary_df[TARGET_BINARY_COL].mean()))
         fh.write("Test binary share of 1s: {0:.4f}\n".format(test_binary_df[TARGET_BINARY_COL].mean()))
 
+    pd.DataFrame(
+        [
+            {"sample": "full", **full_target_stats},
+            {"sample": "train", **train_target_stats},
+            {"sample": "test", **test_target_stats},
+        ]
+    ).to_csv(target_stats_path, index=False)
+
     print("Train/test split created for continuous NET IRR model.")
     print("Total observations: {0}".format(df.shape[0]))
     print("Train observations: {0}".format(train_df.shape[0]))
     print("Test observations: {0}".format(test_df.shape[0]))
+    print("Full sample NET IRR min/max: {0:.4f} / {1:.4f}".format(full_target_stats["min"], full_target_stats["max"]))
+    print("Train NET IRR min/max: {0:.4f} / {1:.4f}".format(train_target_stats["min"], train_target_stats["max"]))
+    print("Test NET IRR min/max: {0:.4f} / {1:.4f}".format(test_target_stats["min"], test_target_stats["max"]))
     print("Saved train set to: {0}".format(train_path))
     print("Saved test set to: {0}".format(test_path))
+    print("Saved target descriptive statistics to: {0}".format(target_stats_path))
     print()
     print("Train/test split created for binary NET IRR model.")
     print("Binary benchmark: > {0}".format(BINARY_THRESHOLD))
