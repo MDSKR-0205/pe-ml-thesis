@@ -1,10 +1,11 @@
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
-from sklearn.metrics import accuracy_score, f1_score, log_loss, roc_auc_score
+from sklearn.metrics import accuracy_score, f1_score, log_loss, roc_auc_score, roc_curve
 from sklearn.model_selection import KFold, cross_val_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
@@ -90,6 +91,21 @@ def _compute_classification_metrics(actual, predicted_class, predicted_prob):
         "f1": float(f1_score(actual, predicted_class, zero_division=0)),
         "roc_auc": float(roc_auc_score(actual, predicted_prob)),
         "log_loss": float(log_loss(actual, predicted_prob)),
+    }
+
+
+def _compute_youden_j(actual, predicted_prob):
+    fpr, tpr, thresholds = roc_curve(actual, predicted_prob)
+    youden_j = tpr - fpr
+    best_idx = int(np.argmax(youden_j))
+
+    return {
+        "threshold": float(thresholds[best_idx]),
+        "youden_j": float(youden_j[best_idx]),
+        "sensitivity": float(tpr[best_idx]),
+        "specificity": float(1 - fpr[best_idx]),
+        "fpr": float(fpr[best_idx]),
+        "tpr": float(tpr[best_idx]),
     }
 
 
@@ -191,6 +207,14 @@ def main():
 
     train_metrics = _compute_classification_metrics(y_train, train_pred_class, train_pred_prob)
     test_metrics = _compute_classification_metrics(y_test, test_pred_class, test_pred_prob)
+    youden_results = _compute_youden_j(y_test, test_pred_prob)
+
+    optimal_test_pred_class = (test_pred_prob >= youden_results["threshold"]).astype(int)
+    optimal_test_metrics = _compute_classification_metrics(
+        y_test,
+        optimal_test_pred_class,
+        test_pred_prob,
+    )
 
     cv = KFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
     cv_auc_scores = cross_val_score(
@@ -223,6 +247,8 @@ def main():
     metrics_path = OUT_DIR / "xgboost_binary_performance_metrics.csv"
     predictions_path = OUT_DIR / "xgboost_binary_test_predictions.csv"
     cv_path = OUT_DIR / "xgboost_binary_cross_validation_metrics.csv"
+    roc_plot_path = OUT_DIR / "xgboost_binary_roc_curve.png"
+    threshold_path = OUT_DIR / "xgboost_binary_optimal_threshold.csv"
 
     with open(summary_path, "w", encoding="utf-8") as fh:
         fh.write("Binary XGBoost fitted on training data and evaluated on test data\n\n")
@@ -251,7 +277,14 @@ def main():
         fh.write("Accuracy: {0:.6f}\n".format(test_metrics["accuracy"]))
         fh.write("F1: {0:.6f}\n".format(test_metrics["f1"]))
         fh.write("ROC AUC: {0:.6f}\n".format(test_metrics["roc_auc"]))
-        fh.write("Log loss: {0:.6f}\n".format(test_metrics["log_loss"]))
+        fh.write("Log loss: {0:.6f}\n\n".format(test_metrics["log_loss"]))
+        fh.write("Optimal threshold from Youden's J on test ROC\n")
+        fh.write("Threshold: {0:.6f}\n".format(youden_results["threshold"]))
+        fh.write("Youden's J: {0:.6f}\n".format(youden_results["youden_j"]))
+        fh.write("Sensitivity: {0:.6f}\n".format(youden_results["sensitivity"]))
+        fh.write("Specificity: {0:.6f}\n".format(youden_results["specificity"]))
+        fh.write("Accuracy at optimal threshold: {0:.6f}\n".format(optimal_test_metrics["accuracy"]))
+        fh.write("F1 at optimal threshold: {0:.6f}\n".format(optimal_test_metrics["f1"]))
 
     importance_table.to_csv(importance_path, index=False)
 
@@ -274,6 +307,14 @@ def main():
                 "log_loss": test_metrics["log_loss"],
             },
             {
+                "sample": "test_optimal_threshold",
+                "n": test_model_df.shape[0],
+                "accuracy": optimal_test_metrics["accuracy"],
+                "f1": optimal_test_metrics["f1"],
+                "roc_auc": test_metrics["roc_auc"],
+                "log_loss": test_metrics["log_loss"],
+            },
+            {
                 "sample": "cv_mean",
                 "n": train_model_df.shape[0] / CV_FOLDS,
                 "accuracy": np.nan,
@@ -288,6 +329,7 @@ def main():
         {
             "actual_binary": y_test.values,
             "predicted_binary": test_pred_class,
+            "predicted_binary_optimal_threshold": optimal_test_pred_class,
             "predicted_probability": test_pred_prob,
         }
     )
@@ -296,6 +338,26 @@ def main():
     pred_table.to_csv(predictions_path, index=False)
 
     cv_results.to_csv(cv_path, index=False)
+    pd.DataFrame([youden_results]).to_csv(threshold_path, index=False)
+
+    fpr, tpr, _ = roc_curve(y_test, test_pred_prob)
+    plt.figure(figsize=(7, 5))
+    plt.plot(fpr, tpr, label="XGBoost ROC (AUC = {0:.3f})".format(test_metrics["roc_auc"]))
+    plt.plot([0, 1], [0, 1], linestyle="--", color="gray", label="Random classifier")
+    plt.scatter(
+        youden_results["fpr"],
+        youden_results["tpr"],
+        color="red",
+        label="Youden J optimum",
+        zorder=3,
+    )
+    plt.xlabel("False Positive Rate")
+    plt.ylabel("True Positive Rate")
+    plt.title("ROC Curve: Binary XGBoost Model")
+    plt.legend(loc="lower right")
+    plt.tight_layout()
+    plt.savefig(roc_plot_path, dpi=300, bbox_inches="tight")
+    plt.close()
 
     print("Binary XGBoost estimated on training data.")
     print("Training observations used: {0}".format(train_model_df.shape[0]))
@@ -308,11 +370,15 @@ def main():
     print("Test accuracy: {0:.4f}".format(test_metrics["accuracy"]))
     print("Test F1: {0:.4f}".format(test_metrics["f1"]))
     print("Test ROC AUC: {0:.4f}".format(test_metrics["roc_auc"]))
+    print("Optimal threshold by Youden's J: {0:.4f}".format(youden_results["threshold"]))
+    print("Youden's J: {0:.4f}".format(youden_results["youden_j"]))
     print("Saved summary to: {0}".format(summary_path))
     print("Saved feature importance to: {0}".format(importance_path))
     print("Saved performance metrics to: {0}".format(metrics_path))
     print("Saved cross-validation metrics to: {0}".format(cv_path))
     print("Saved test predictions to: {0}".format(predictions_path))
+    print("Saved ROC curve to: {0}".format(roc_plot_path))
+    print("Saved optimal threshold details to: {0}".format(threshold_path))
 
 
 if __name__ == "__main__":
