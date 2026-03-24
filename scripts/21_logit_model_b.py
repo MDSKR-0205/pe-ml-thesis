@@ -1,23 +1,11 @@
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (
-    accuracy_score,
-    average_precision_score,
-    confusion_matrix,
-    f1_score,
-    log_loss,
-    precision_recall_curve,
-    precision_score,
-    recall_score,
-    roc_auc_score,
-    roc_curve,
-)
-from sklearn.model_selection import KFold
+from sklearn.metrics import accuracy_score, confusion_matrix, log_loss, roc_auc_score, roc_curve
+from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
@@ -33,7 +21,6 @@ BINARY_THRESHOLD = 7.7
 DEFAULT_LAG_DEPTH = 1
 CV_FOLDS = 5
 RANDOM_STATE = 42
-TARGET_PRECISION = 0.95
 
 LOG_NORMALIZED_CONTROLS = [
     "FUND SIZE_NORMALIZED",
@@ -125,9 +112,17 @@ def _prepare_model_data(df, lag_depth):
 
     out[TARGET_COL] = (out[SOURCE_TARGET_COL] > BINARY_THRESHOLD).astype(int)
     out = out[[SOURCE_TARGET_COL, TARGET_COL] + feature_cols].copy()
+    rows_before_dropna = out.shape[0]
     out = out.dropna().reset_index(drop=True)
+    rows_after_dropna = out.shape[0]
 
-    return out, numeric_features, feature_cols
+    prep_info = {
+        "rows_before_dropna": int(rows_before_dropna),
+        "rows_after_dropna": int(rows_after_dropna),
+        "rows_dropped_dropna": int(rows_before_dropna - rows_after_dropna),
+    }
+
+    return out, numeric_features, feature_cols, prep_info
 
 
 def _build_pipeline(numeric_features):
@@ -154,7 +149,7 @@ def _build_pipeline(numeric_features):
         ]
     )
 
-    classifier = LogisticRegression(
+    model = LogisticRegression(
         penalty=None,
         solver="lbfgs",
         max_iter=5000,
@@ -164,59 +159,16 @@ def _build_pipeline(numeric_features):
     return Pipeline(
         steps=[
             ("preprocessor", preprocessor),
-            ("model", classifier),
+            ("model", model),
         ]
     )
 
 
-def _classification_metrics(y_true, y_pred_class, y_pred_prob):
+def _compute_metrics(y_true, y_pred_class, y_pred_prob):
     return {
         "accuracy": float(accuracy_score(y_true, y_pred_class)),
-        "precision": float(precision_score(y_true, y_pred_class, zero_division=0)),
-        "recall": float(recall_score(y_true, y_pred_class, zero_division=0)),
-        "f1": float(f1_score(y_true, y_pred_class, zero_division=0)),
         "roc_auc": float(roc_auc_score(y_true, y_pred_prob)),
-        "average_precision": float(average_precision_score(y_true, y_pred_prob)),
         "log_loss": float(log_loss(y_true, y_pred_prob)),
-    }
-
-
-def _compute_youden_j(y_true, y_pred_prob):
-    fpr, tpr, thresholds = roc_curve(y_true, y_pred_prob)
-    youden_j = tpr - fpr
-    best_idx = int(np.argmax(youden_j))
-
-    return {
-        "threshold": float(thresholds[best_idx]),
-        "youden_j": float(youden_j[best_idx]),
-        "sensitivity": float(tpr[best_idx]),
-        "specificity": float(1 - fpr[best_idx]),
-        "fpr": float(fpr[best_idx]),
-        "tpr": float(tpr[best_idx]),
-        "roc_fpr": fpr,
-        "roc_tpr": tpr,
-    }
-
-
-def _target_precision_threshold(y_true, y_pred_prob, target_precision):
-    precisions, recalls, thresholds = precision_recall_curve(y_true, y_pred_prob)
-
-    if thresholds.size == 0:
-        return None
-
-    precision_points = precisions[:-1]
-    recall_points = recalls[:-1]
-    valid = np.where(precision_points >= target_precision)[0]
-
-    if valid.size == 0:
-        return None
-
-    best_idx = int(valid[np.argmax(recall_points[valid])])
-    return {
-        "threshold": float(thresholds[best_idx]),
-        "precision": float(precision_points[best_idx]),
-        "recall": float(recall_points[best_idx]),
-        "target_precision": float(target_precision),
     }
 
 
@@ -230,28 +182,41 @@ def _confusion_counts(y_true, y_pred_class):
     }
 
 
+def _youden_threshold(y_true, y_pred_prob):
+    fpr, tpr, thresholds = roc_curve(y_true, y_pred_prob)
+    youden_j = tpr - fpr
+    best_idx = int(np.argmax(youden_j))
+    return float(thresholds[best_idx]), float(youden_j[best_idx])
+
+
 def _cross_validate_model(model_df, numeric_features, feature_cols):
     if model_df.shape[0] < CV_FOLDS:
         raise ValueError("Not enough training observations for {0}-fold cross-validation.".format(CV_FOLDS))
 
-    kf = KFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
+    kf = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
     rows = []
+    oof_prob = np.zeros(model_df.shape[0], dtype=float)
+    oof_pred = np.zeros(model_df.shape[0], dtype=int)
 
-    for fold_no, (train_idx, val_idx) in enumerate(kf.split(model_df), start=1):
+    y_all = model_df[TARGET_COL].astype(int).values
+
+    for fold_no, (train_idx, val_idx) in enumerate(kf.split(model_df, y_all), start=1):
         fold_train = model_df.iloc[train_idx].copy().reset_index(drop=True)
         fold_val = model_df.iloc[val_idx].copy().reset_index(drop=True)
 
-        x_train = fold_train[feature_cols]
+        X_train = fold_train[feature_cols]
         y_train = fold_train[TARGET_COL].astype(int)
-        x_val = fold_val[feature_cols]
+        X_val = fold_val[feature_cols]
         y_val = fold_val[TARGET_COL].astype(int)
 
         model = _build_pipeline(numeric_features)
-        model.fit(x_train, y_train)
+        model.fit(X_train, y_train)
 
-        val_prob = model.predict_proba(x_val)[:, 1]
+        val_prob = model.predict_proba(X_val)[:, 1]
         val_pred = (val_prob >= 0.5).astype(int)
-        metrics = _classification_metrics(y_val, val_pred, val_prob)
+        oof_prob[val_idx] = val_prob
+        oof_pred[val_idx] = val_pred
+        metrics = _compute_metrics(y_val, val_pred, val_prob)
 
         rows.append(
             {
@@ -259,25 +224,74 @@ def _cross_validate_model(model_df, numeric_features, feature_cols):
                 "n_train": fold_train.shape[0],
                 "n_validation": fold_val.shape[0],
                 "accuracy": metrics["accuracy"],
-                "precision": metrics["precision"],
-                "recall": metrics["recall"],
-                "f1": metrics["f1"],
                 "roc_auc": metrics["roc_auc"],
-                "average_precision": metrics["average_precision"],
+                "log_loss": metrics["log_loss"],
             }
         )
 
     cv_results = pd.DataFrame(rows)
-    cv_mean = {
-        "accuracy": float(cv_results["accuracy"].mean()),
-        "precision": float(cv_results["precision"].mean()),
-        "recall": float(cv_results["recall"].mean()),
-        "f1": float(cv_results["f1"].mean()),
-        "roc_auc": float(cv_results["roc_auc"].mean()),
-        "average_precision": float(cv_results["average_precision"].mean()),
+    validation_y = model_df[TARGET_COL].astype(int)
+    validation_metrics = _compute_metrics(validation_y, oof_pred, oof_prob)
+    threshold_0_5_confusion = _confusion_counts(validation_y, oof_pred)
+    youden_threshold, youden_j = _youden_threshold(validation_y, oof_prob)
+    youden_pred = (oof_prob >= youden_threshold).astype(int)
+    youden_metrics = _compute_metrics(validation_y, youden_pred, oof_prob)
+    youden_confusion = _confusion_counts(validation_y, youden_pred)
+
+    oof_predictions = pd.DataFrame(
+        {
+            "actual_binary": validation_y.values,
+            "predicted_probability_validation": oof_prob,
+            "predicted_binary_0_5_validation": oof_pred,
+            "predicted_binary_youden_validation": youden_pred,
+            "actual_net_irr_pct": model_df[SOURCE_TARGET_COL].values,
+        }
+    )
+
+    threshold_info = {
+        "threshold_0_5": 0.5,
+        "youden_threshold": youden_threshold,
+        "youden_j": youden_j,
     }
 
-    return cv_results, cv_mean
+    return (
+        cv_results,
+        validation_metrics,
+        threshold_0_5_confusion,
+        oof_predictions,
+        threshold_info,
+        youden_metrics,
+        youden_confusion,
+    )
+
+
+def _descriptive_stats(df):
+    return pd.DataFrame(
+        [
+            {
+                "sample": "train",
+                "n": df["train"].shape[0],
+                "share_positive": float(df["train"][TARGET_COL].mean()),
+                "target_min": float(df["train"][SOURCE_TARGET_COL].min()),
+                "target_p25": float(df["train"][SOURCE_TARGET_COL].quantile(0.25)),
+                "target_median": float(df["train"][SOURCE_TARGET_COL].median()),
+                "target_mean": float(df["train"][SOURCE_TARGET_COL].mean()),
+                "target_p75": float(df["train"][SOURCE_TARGET_COL].quantile(0.75)),
+                "target_max": float(df["train"][SOURCE_TARGET_COL].max()),
+            },
+            {
+                "sample": "test",
+                "n": df["test"].shape[0],
+                "share_positive": float(df["test"][TARGET_COL].mean()),
+                "target_min": float(df["test"][SOURCE_TARGET_COL].min()),
+                "target_p25": float(df["test"][SOURCE_TARGET_COL].quantile(0.25)),
+                "target_median": float(df["test"][SOURCE_TARGET_COL].median()),
+                "target_mean": float(df["test"][SOURCE_TARGET_COL].mean()),
+                "target_p75": float(df["test"][SOURCE_TARGET_COL].quantile(0.75)),
+                "target_max": float(df["test"][SOURCE_TARGET_COL].max()),
+            },
+        ]
+    )
 
 
 def main():
@@ -287,8 +301,8 @@ def main():
     test_df = pd.read_parquet(TEST_PATH)
     lag_depth = _get_lag_depth()
 
-    train_model_df, numeric_features, feature_cols = _prepare_model_data(train_df, lag_depth)
-    test_model_df, _, _ = _prepare_model_data(test_df, lag_depth)
+    train_model_df, numeric_features, feature_cols, train_prep_info = _prepare_model_data(train_df, lag_depth)
+    test_model_df, _, _, test_prep_info = _prepare_model_data(test_df, lag_depth)
 
     if train_model_df.empty:
         raise ValueError("No training observations left after preprocessing.")
@@ -309,21 +323,17 @@ def main():
     train_pred = (train_prob >= 0.5).astype(int)
     test_pred = (test_prob >= 0.5).astype(int)
 
-    train_metrics = _classification_metrics(y_train, train_pred, train_prob)
-    test_metrics = _classification_metrics(y_test, test_pred, test_prob)
-    cv_results, cv_mean = _cross_validate_model(train_model_df, numeric_features, feature_cols)
-
-    youden = _compute_youden_j(y_test, test_prob)
-    test_pred_youden = (test_prob >= youden["threshold"]).astype(int)
-    test_metrics_youden = _classification_metrics(y_test, test_pred_youden, test_prob)
-
-    target_precision_choice = _target_precision_threshold(y_test, test_prob, TARGET_PRECISION)
-    if target_precision_choice is not None:
-        test_pred_target_precision = (test_prob >= target_precision_choice["threshold"]).astype(int)
-        test_metrics_target_precision = _classification_metrics(y_test, test_pred_target_precision, test_prob)
-    else:
-        test_pred_target_precision = None
-        test_metrics_target_precision = None
+    train_metrics = _compute_metrics(y_train, train_pred, train_prob)
+    test_metrics = _compute_metrics(y_test, test_pred, test_prob)
+    (
+        cv_results,
+        validation_metrics,
+        validation_confusion,
+        validation_predictions,
+        threshold_info,
+        youden_metrics,
+        youden_confusion,
+    ) = _cross_validate_model(train_model_df, numeric_features, feature_cols)
 
     fitted_model = model.named_steps["model"]
     feature_names = model.named_steps["preprocessor"].get_feature_names_out()
@@ -334,16 +344,16 @@ def main():
         }
     ).sort_values("coef", ascending=False)
 
+    desc_stats = _descriptive_stats({"train": train_model_df, "test": test_model_df})
+
     summary_path = OUT_DIR / "ols_b_summary.txt"
     coeffs_path = OUT_DIR / "ols_b_coefficients.csv"
+    desc_path = OUT_DIR / "ols_b_descriptive_statistics.csv"
     metrics_path = OUT_DIR / "ols_b_performance_metrics.csv"
+    confusion_path = OUT_DIR / "ols_b_confusion_matrix.csv"
     predictions_path = OUT_DIR / "ols_b_test_predictions.csv"
     cv_path = OUT_DIR / "ols_b_cross_validation_metrics.csv"
-    threshold_path = OUT_DIR / "ols_b_optimal_threshold.csv"
-    threshold_metrics_path = OUT_DIR / "ols_b_threshold_metrics.csv"
-    confusion_path = OUT_DIR / "ols_b_confusion_matrices.csv"
-    roc_plot_path = OUT_DIR / "ols_b_roc_curve.png"
-    pr_plot_path = OUT_DIR / "ols_b_precision_recall_curve.png"
+    validation_predictions_path = OUT_DIR / "ols_b_validation_predictions.csv"
 
     with open(summary_path, "w", encoding="utf-8") as fh:
         fh.write("Binary baseline logistic regression estimated with sklearn\n\n")
@@ -351,161 +361,102 @@ def main():
         fh.write("Test observations used: {0}\n".format(test_model_df.shape[0]))
         fh.write("Lag depth used: {0}\n".format(lag_depth))
         fh.write("Binary threshold: NET IRR (%) > {0}\n".format(BINARY_THRESHOLD))
-        fh.write("Estimator: LogisticRegression (no penalty)\n")
-        fh.write("CV folds: {0}\n\n".format(CV_FOLDS))
-        fh.write("Train metrics\n")
+        fh.write("Estimator: LogisticRegression\n")
+        fh.write("CV folds: {0}\n".format(CV_FOLDS))
+        fh.write("Model tuning: none\n")
+        fh.write("Diversification variables excluded: Geographic diversification, Industry diversification\n\n")
+        fh.write("Data retained after preprocessing\n")
+        fh.write(
+            "Training rows before/after dropna: {0}/{1} (dropped: {2})\n".format(
+                train_prep_info["rows_before_dropna"],
+                train_prep_info["rows_after_dropna"],
+                train_prep_info["rows_dropped_dropna"],
+            )
+        )
+        fh.write(
+            "Test rows before/after dropna: {0}/{1} (dropped: {2})\n\n".format(
+                test_prep_info["rows_before_dropna"],
+                test_prep_info["rows_after_dropna"],
+                test_prep_info["rows_dropped_dropna"],
+            )
+        )
+        fh.write("Training-fit metrics\n")
         fh.write("Accuracy: {0:.6f}\n".format(train_metrics["accuracy"]))
-        fh.write("Precision: {0:.6f}\n".format(train_metrics["precision"]))
-        fh.write("Recall: {0:.6f}\n".format(train_metrics["recall"]))
-        fh.write("F1: {0:.6f}\n".format(train_metrics["f1"]))
         fh.write("ROC AUC: {0:.6f}\n".format(train_metrics["roc_auc"]))
-        fh.write("Average precision: {0:.6f}\n".format(train_metrics["average_precision"]))
         fh.write("Log loss: {0:.6f}\n\n".format(train_metrics["log_loss"]))
-        fh.write("Cross-validation metrics on training data\n")
-        fh.write("Mean Accuracy: {0:.6f}\n".format(cv_mean["accuracy"]))
-        fh.write("Mean Precision: {0:.6f}\n".format(cv_mean["precision"]))
-        fh.write("Mean Recall: {0:.6f}\n".format(cv_mean["recall"]))
-        fh.write("Mean F1: {0:.6f}\n".format(cv_mean["f1"]))
-        fh.write("Mean ROC AUC: {0:.6f}\n".format(cv_mean["roc_auc"]))
-        fh.write("Mean Average Precision: {0:.6f}\n\n".format(cv_mean["average_precision"]))
-        fh.write("Test metrics\n")
-        fh.write("Accuracy: {0:.6f}\n".format(test_metrics["accuracy"]))
-        fh.write("Precision: {0:.6f}\n".format(test_metrics["precision"]))
-        fh.write("Recall: {0:.6f}\n".format(test_metrics["recall"]))
-        fh.write("F1: {0:.6f}\n".format(test_metrics["f1"]))
-        fh.write("ROC AUC: {0:.6f}\n".format(test_metrics["roc_auc"]))
-        fh.write("Average precision: {0:.6f}\n".format(test_metrics["average_precision"]))
-        fh.write("Log loss: {0:.6f}\n\n".format(test_metrics["log_loss"]))
-        fh.write("Optimal threshold from Youden's J on test ROC\n")
-        fh.write("Threshold: {0:.6f}\n".format(youden["threshold"]))
-        fh.write("Youden's J: {0:.6f}\n".format(youden["youden_j"]))
-        fh.write("Sensitivity: {0:.6f}\n".format(youden["sensitivity"]))
-        fh.write("Specificity: {0:.6f}\n".format(youden["specificity"]))
-        fh.write("Precision at Youden threshold: {0:.6f}\n".format(test_metrics_youden["precision"]))
-        fh.write("Recall at Youden threshold: {0:.6f}\n".format(test_metrics_youden["recall"]))
-        fh.write("F1 at Youden threshold: {0:.6f}\n".format(test_metrics_youden["f1"]))
-        if target_precision_choice is not None:
-            fh.write("\n")
-            fh.write("Threshold chosen for target precision\n")
-            fh.write("Target precision: {0:.6f}\n".format(target_precision_choice["target_precision"]))
-            fh.write("Threshold: {0:.6f}\n".format(target_precision_choice["threshold"]))
-            fh.write("Precision: {0:.6f}\n".format(test_metrics_target_precision["precision"]))
-            fh.write("Recall: {0:.6f}\n".format(test_metrics_target_precision["recall"]))
-            fh.write("F1: {0:.6f}\n".format(test_metrics_target_precision["f1"]))
+        fh.write("Validation metrics from 5-fold out-of-fold predictions on training data\n")
+        fh.write("Accuracy: {0:.6f}\n".format(validation_metrics["accuracy"]))
+        fh.write("ROC AUC: {0:.6f}\n".format(validation_metrics["roc_auc"]))
+        fh.write("Log loss: {0:.6f}\n".format(validation_metrics["log_loss"]))
+        fh.write("Mean CV accuracy: {0:.6f}\n".format(float(cv_results["accuracy"].mean())))
+        fh.write("Mean CV ROC AUC: {0:.6f}\n".format(float(cv_results["roc_auc"].mean())))
+        fh.write("Mean CV log loss: {0:.6f}\n\n".format(float(cv_results["log_loss"].mean())))
+        fh.write("Thresholds based on validation predictions\n")
+        fh.write("Default threshold: 0.500000\n")
+        fh.write("Youden threshold: {0:.6f}\n".format(threshold_info["youden_threshold"]))
+        fh.write("Youden J: {0:.6f}\n\n".format(threshold_info["youden_j"]))
+        fh.write("Validation confusion matrix at threshold 0.5\n")
+        fh.write("TN: {0}\n".format(validation_confusion["tn"]))
+        fh.write("FP: {0}\n".format(validation_confusion["fp"]))
+        fh.write("FN: {0}\n".format(validation_confusion["fn"]))
+        fh.write("TP: {0}\n".format(validation_confusion["tp"]))
+        fh.write("\nValidation metrics at Youden threshold\n")
+        fh.write("Accuracy: {0:.6f}\n".format(youden_metrics["accuracy"]))
+        fh.write("ROC AUC: {0:.6f}\n".format(youden_metrics["roc_auc"]))
+        fh.write("Log loss: {0:.6f}\n".format(youden_metrics["log_loss"]))
+        fh.write("TN: {0}\n".format(youden_confusion["tn"]))
+        fh.write("FP: {0}\n".format(youden_confusion["fp"]))
+        fh.write("FN: {0}\n".format(youden_confusion["fn"]))
+        fh.write("TP: {0}\n".format(youden_confusion["tp"]))
+        fh.write("\nHoldout test set saved separately for final unbiased evaluation.\n")
 
     coefficient_table.to_csv(coeffs_path, index=False)
     cv_results.to_csv(cv_path, index=False)
+    desc_stats.to_csv(desc_path, index=False)
+    validation_predictions.to_csv(validation_predictions_path, index=False)
 
     pd.DataFrame(
         [
-            {"sample": "train", "n": train_model_df.shape[0], **train_metrics},
-            {"sample": "test", "n": test_model_df.shape[0], **test_metrics},
-            {"sample": "test_youden_threshold", "n": test_model_df.shape[0], **test_metrics_youden},
+            {"sample": "train", **train_metrics},
+            {"sample": "validation_oof_threshold_0_5", **validation_metrics},
+            {"sample": "validation_oof_youden", **youden_metrics},
             {
-                "sample": "test_target_precision",
-                "n": test_model_df.shape[0],
-                **(test_metrics_target_precision if test_metrics_target_precision is not None else {
-                    "accuracy": np.nan,
-                    "precision": np.nan,
-                    "recall": np.nan,
-                    "f1": np.nan,
-                    "roc_auc": np.nan,
-                    "average_precision": np.nan,
-                    "log_loss": np.nan,
-                }),
+                "sample": "cv_mean",
+                "accuracy": float(cv_results["accuracy"].mean()),
+                "roc_auc": float(cv_results["roc_auc"].mean()),
+                "log_loss": float(cv_results["log_loss"].mean()),
             },
-            {"sample": "cv_mean", "n": train_model_df.shape[0] / CV_FOLDS, **cv_mean, "log_loss": np.nan},
+            {"sample": "test_holdout", **test_metrics},
         ]
     ).to_csv(metrics_path, index=False)
 
-    pd.DataFrame(
-        [
-            {
-                "threshold": youden["threshold"],
-                "youden_j": youden["youden_j"],
-                "sensitivity": youden["sensitivity"],
-                "specificity": youden["specificity"],
-                "target_precision": TARGET_PRECISION,
-            }
-        ]
-    ).to_csv(threshold_path, index=False)
-
-    threshold_rows = [
-        {"threshold_name": "0.5", "threshold": 0.5, **test_metrics},
-        {"threshold_name": "youden_j", "threshold": youden["threshold"], **test_metrics_youden},
-    ]
-    if target_precision_choice is not None:
-        threshold_rows.append(
-            {"threshold_name": "target_precision", "threshold": target_precision_choice["threshold"], **test_metrics_target_precision}
-        )
-    pd.DataFrame(threshold_rows).to_csv(threshold_metrics_path, index=False)
-
-    confusion_rows = [
-        {"threshold_name": "0.5", "threshold": 0.5, **_confusion_counts(y_test, test_pred)},
-        {"threshold_name": "youden_j", "threshold": youden["threshold"], **_confusion_counts(y_test, test_pred_youden)},
-    ]
-    if target_precision_choice is not None:
-        confusion_rows.append(
-            {
-                "threshold_name": "target_precision",
-                "threshold": target_precision_choice["threshold"],
-                **_confusion_counts(y_test, test_pred_target_precision),
-            }
-        )
-    pd.DataFrame(confusion_rows).to_csv(confusion_path, index=False)
+    pd.DataFrame([validation_confusion]).to_csv(confusion_path, index=False)
 
     pd.DataFrame(
         {
             "actual_binary": y_test.values,
             "predicted_probability": test_prob,
             "predicted_binary_0_5": test_pred,
-            "predicted_binary_youden": test_pred_youden,
-            "predicted_binary_target_precision": test_pred_target_precision if test_pred_target_precision is not None else np.nan,
             "actual_net_irr_pct": test_model_df[SOURCE_TARGET_COL].values,
         }
     ).to_csv(predictions_path, index=False)
-
-    plt.figure(figsize=(7, 5))
-    plt.plot(youden["roc_fpr"], youden["roc_tpr"], label="Baseline logit ROC (AUC = {0:.3f})".format(test_metrics["roc_auc"]))
-    plt.plot([0, 1], [0, 1], linestyle="--", color="gray", label="Random classifier")
-    plt.scatter(youden["fpr"], youden["tpr"], color="red", label="Youden optimum", zorder=3)
-    plt.xlabel("False Positive Rate")
-    plt.ylabel("True Positive Rate")
-    plt.title("ROC Curve: Baseline Logistic Model")
-    plt.legend(loc="lower right")
-    plt.tight_layout()
-    plt.savefig(roc_plot_path, dpi=300, bbox_inches="tight")
-    plt.close()
-
-    pr_precision, pr_recall, _ = precision_recall_curve(y_test, test_prob)
-    plt.figure(figsize=(7, 5))
-    plt.plot(pr_recall, pr_precision, label="Baseline logit PR (AP = {0:.3f})".format(test_metrics["average_precision"]))
-    plt.xlabel("Recall")
-    plt.ylabel("Precision")
-    plt.title("Precision-Recall Curve: Baseline Logistic Model")
-    plt.legend(loc="lower left")
-    plt.tight_layout()
-    plt.savefig(pr_plot_path, dpi=300, bbox_inches="tight")
-    plt.close()
 
     print("Binary baseline logistic regression estimated on training data.")
     print("Training observations used: {0}".format(train_model_df.shape[0]))
     print("Test observations used: {0}".format(test_model_df.shape[0]))
     print("Lag depth used: {0}".format(lag_depth))
-    print("Test ROC AUC: {0:.4f}".format(test_metrics["roc_auc"]))
-    print("Optimal threshold by Youden's J: {0:.4f}".format(youden["threshold"]))
-    if target_precision_choice is not None:
-        print("Threshold for target precision {0:.2f}: {1:.4f}".format(TARGET_PRECISION, target_precision_choice["threshold"]))
+    print("Validation log loss (OOF): {0:.4f}".format(validation_metrics["log_loss"]))
+    print("Validation ROC AUC (OOF): {0:.4f}".format(validation_metrics["roc_auc"]))
+    print("Youden threshold (validation): {0:.4f}".format(threshold_info["youden_threshold"]))
+    print("Mean CV log loss: {0:.4f}".format(float(cv_results["log_loss"].mean())))
     print("Saved summary to: {0}".format(summary_path))
     print("Saved coefficients to: {0}".format(coeffs_path))
+    print("Saved descriptive statistics to: {0}".format(desc_path))
     print("Saved performance metrics to: {0}".format(metrics_path))
+    print("Saved confusion matrix to: {0}".format(confusion_path))
     print("Saved cross-validation metrics to: {0}".format(cv_path))
+    print("Saved validation predictions to: {0}".format(validation_predictions_path))
     print("Saved test predictions to: {0}".format(predictions_path))
-    print("Saved optimal threshold to: {0}".format(threshold_path))
-    print("Saved threshold metrics to: {0}".format(threshold_metrics_path))
-    print("Saved confusion matrices to: {0}".format(confusion_path))
-    print("Saved ROC curve to: {0}".format(roc_plot_path))
-    print("Saved precision-recall curve to: {0}".format(pr_plot_path))
 
 
 if __name__ == "__main__":
