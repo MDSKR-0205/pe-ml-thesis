@@ -96,16 +96,11 @@ def _compute_metrics(actual, predicted):
 
 def _prepare_logged_controls(df):
     out = df.copy()
-    created = []
 
     for col in LOG_NORMALIZED_CONTROLS:
-        new_col = "log_{0}".format(col)
         out[col] = pd.to_numeric(out[col], errors="coerce")
-        out.loc[out[col] <= 0, col] = np.nan
-        out[new_col] = np.log(out[col])
-        created.append(new_col)
 
-    return out, created
+    return out, LOG_NORMALIZED_CONTROLS
 
 
 def _prepare_model_data(df, lag_depth):
