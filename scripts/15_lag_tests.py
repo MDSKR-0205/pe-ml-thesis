@@ -17,7 +17,7 @@ Selection rule:
 Important:
 - The script estimates the actual multivariate OLS benchmark candidates,
   not separate univariate regressions.
-- Fund-level variables ending in `_NORMALIZED` are log transformed.
+- Fund-level variables ending in `_NORMALIZED` are already standardized (no log transformation).
 - Fee variables are kept in levels.
 - Diversification variables are kept numeric.
 - Categorical variables are handled using statsmodels formula syntax via `C(...)`.
@@ -102,20 +102,15 @@ def _validate_columns(df: pd.DataFrame, cols: list[str], label: str) -> None:
 
 def _prepare_logged_controls(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     """
-    Create logged versions of the normalized fund controls.
-    Returns the updated dataframe and list of created log-column names.
+    Coerce normalized fund controls to numeric (already standardized, no log transformation).
+    Returns the updated dataframe and list of normalized control column names.
     """
     out = df.copy()
-    created = []
 
     for col in LOG_NORMALIZED_CONTROLS:
-        new_col = f"log_{col}"
         out[col] = pd.to_numeric(out[col], errors="coerce")
-        out.loc[out[col] <= 0, col] = np.nan
-        out[new_col] = np.log(out[col])
-        created.append(new_col)
 
-    return out, created
+    return out, LOG_NORMALIZED_CONTROLS
 
 
 def _lag_cols_for_depth(depth: int) -> list[str]:
