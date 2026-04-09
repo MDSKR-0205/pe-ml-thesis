@@ -2,7 +2,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.stats import uniform
+from scipy.stats import randint, uniform
 from sklearn.metrics import accuracy_score, f1_score, log_loss, roc_auc_score
 from sklearn.model_selection import RandomizedSearchCV, StratifiedKFold, cross_val_predict, cross_val_score
 from xgboost import XGBClassifier
@@ -19,6 +19,7 @@ RANDOM_SEARCH_ITER = 75
 N_JOBS = -1
 
 XGB_PARAM_DISTRIBUTIONS = {
+    "n_estimators": randint(100, 801),
     "max_depth": [3, 5, 7, 9],
     "min_child_weight": [1, 3, 5, 7],
     "gamma": uniform(0.0, 2.0),
@@ -147,6 +148,11 @@ def _build_model():
     )
 
 
+def _build_shared_cv_splits(X, y):
+    splitter = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
+    return list(splitter.split(X, y))
+
+
 def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -159,16 +165,16 @@ def main():
 
     X_train = train_model_df[all_features]
     y_train = train_model_df[TARGET_COL].astype(int)
+    shared_cv_splits = _build_shared_cv_splits(X_train, y_train)
 
     base_model = _build_model()
 
-    tune_cv = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
     random_search = RandomizedSearchCV(
         estimator=base_model,
         param_distributions=XGB_PARAM_DISTRIBUTIONS,
         n_iter=RANDOM_SEARCH_ITER,
         scoring="neg_log_loss",
-        cv=tune_cv,
+        cv=shared_cv_splits,
         n_jobs=N_JOBS,
         refit=True,
         random_state=RANDOM_STATE,
@@ -180,14 +186,13 @@ def main():
     train_pred_prob = model.predict_proba(X_train)[:, 1]
     train_metrics = _compute_classification_metrics(y_train, train_pred_class, train_pred_prob)
 
-    cv = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
     tuned_model = _build_model()
     tuned_model.set_params(**random_search.best_params_)
     cv_log_loss_scores = -cross_val_score(
         tuned_model,
         X_train,
         y_train,
-        cv=cv,
+        cv=shared_cv_splits,
         scoring="neg_log_loss",
         n_jobs=N_JOBS,
     )
@@ -201,7 +206,7 @@ def main():
         tuned_model,
         X_train,
         y_train,
-        cv=cv,
+        cv=shared_cv_splits,
         method="predict_proba",
         n_jobs=N_JOBS,
     )[:, 1]
