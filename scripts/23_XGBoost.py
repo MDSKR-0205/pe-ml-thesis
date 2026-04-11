@@ -1,33 +1,33 @@
 from pathlib import Path
 
+import joblib
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from scipy.stats import randint, uniform
-from sklearn.metrics import accuracy_score, f1_score, log_loss, roc_auc_score
-from sklearn.model_selection import RandomizedSearchCV, StratifiedKFold, cross_val_predict, cross_val_score
+from sklearn.calibration import calibration_curve
+from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, log_loss, roc_auc_score, roc_curve
+from sklearn.model_selection import GridSearchCV, StratifiedKFold, cross_val_predict, cross_val_score
 from xgboost import XGBClassifier
 
 
-TRAIN_PATH = Path("outputs/train_test/train_binary.parquet")
+TRAIN_PATH = Path("outputs/train_test/train.parquet")
 OUT_DIR = Path("outputs/xgboost_binary")
 
 TARGET_COL = "NET IRR Binary"
 SOURCE_TARGET_COL = "NET IRR (%)"
 CV_FOLDS = 5
 RANDOM_STATE = 42
-RANDOM_SEARCH_ITER = 75
 N_JOBS = -1
 
-XGB_PARAM_DISTRIBUTIONS = {
-    "n_estimators": randint(100, 801),
+# 5 x 4 x 4 x 4 = 320 combinations
+XGB_PARAM_GRID = {
+    "learning_rate": [0.01, 0.05, 0.1, 0.2, 0.3],
     "max_depth": [3, 5, 7, 9],
-    "min_child_weight": [1, 3, 5, 7],
-    "gamma": uniform(0.0, 2.0),
-    "reg_lambda": uniform(0.0, 5.0),
-    "learning_rate": uniform(0.01, 0.29),
+    "n_estimators": [100, 200, 300, 500],
+    "reg_lambda": [0.5, 1.0, 2.0, 5.0],
 }
 
-LOG_NORMALIZED_CONTROLS = [
+NORMALIZED_CONTROLS = [
     "FUND SIZE_NORMALIZED",
     "FUND MANAGER TOTAL AUM_NORMALIZED",
     "FUND OVERALL_NORMALIZED",
@@ -62,20 +62,6 @@ LAGGED_BASE_VARS = [
 ]
 
 
-def _prepare_logged_controls(df):
-    out = df.copy()
-    created = []
-
-    for col in LOG_NORMALIZED_CONTROLS:
-        new_col = "log_{0}".format(col)
-        out[col] = pd.to_numeric(out[col], errors="coerce")
-        out.loc[out[col] <= 0, col] = np.nan
-        out[new_col] = np.log(out[col])
-        created.append(new_col)
-
-    return out, created
-
-
 def _get_existing_lag_cols(df):
     cols = []
     for base in LAGGED_BASE_VARS:
@@ -103,15 +89,14 @@ def _compute_classification_metrics(actual, predicted_class, predicted_prob):
 def _prepare_model_data(df):
     lag_cols = _get_existing_lag_cols(df)
     _validate_columns(df, [TARGET_COL], "required")
-    _validate_columns(df, LOG_NORMALIZED_CONTROLS, "normalized control")
+    _validate_columns(df, NORMALIZED_CONTROLS, "normalized control")
     _validate_columns(df, LEVEL_CONTROLS, "level control")
     _validate_columns(df, CATEGORICAL_CONTROLS, "categorical control")
     if not lag_cols:
         raise KeyError("No lagged macro/PE columns were found in the loaded dataset.")
 
-    out, log_controls = _prepare_logged_controls(df)
-
-    numeric_features = log_controls + LEVEL_CONTROLS + lag_cols
+    out = df.copy()
+    numeric_features = NORMALIZED_CONTROLS + LEVEL_CONTROLS + lag_cols
     all_features = numeric_features + CATEGORICAL_CONTROLS
 
     for col in [TARGET_COL] + numeric_features:
@@ -148,6 +133,65 @@ def _build_model():
     )
 
 
+def _confusion_counts(y_true, y_pred_class):
+    tn, fp, fn, tp = confusion_matrix(y_true, y_pred_class, labels=[0, 1]).ravel()
+    return {"tn": int(tn), "fp": int(fp), "fn": int(fn), "tp": int(tp)}
+
+
+def _plot_validation_roc(y_true, y_prob, out_path, model_label):
+    fpr, tpr, _ = roc_curve(y_true, y_prob)
+    auc = roc_auc_score(y_true, y_prob)
+
+    fig, ax = plt.subplots(figsize=(8, 6))
+    ax.plot(fpr, tpr, linewidth=2, label="{0} (AUC = {1:.3f})".format(model_label, auc))
+    ax.plot([0, 1], [0, 1], linestyle="--", linewidth=1.5, color="gray", label="No-skill baseline")
+    ax.set_xlabel("False Positive Rate")
+    ax.set_ylabel("True Positive Rate")
+    ax.set_title("OOF Validation ROC Curve")
+    ax.legend(loc="lower right")
+    ax.grid(True, alpha=0.3)
+    fig.savefig(out_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
+def _plot_validation_calibration(y_true, y_prob, out_path, n_bins=10):
+    frac_pos, mean_pred = calibration_curve(y_true, y_prob, n_bins=n_bins, strategy="uniform")
+
+    fig, ax = plt.subplots(figsize=(8, 6))
+    ax.plot(mean_pred, frac_pos, marker="o", linewidth=2, label="Model")
+    ax.plot([0, 1], [0, 1], linestyle="--", linewidth=1.5, color="gray", label="Perfect calibration")
+    ax.set_xlabel("Mean Predicted Probability")
+    ax.set_ylabel("Observed Positive Rate")
+    ax.set_title("OOF Validation Calibration Plot")
+    ax.legend(loc="upper left")
+    ax.grid(True, alpha=0.3)
+    fig.savefig(out_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
+def _plot_confusion_matrix_heatmap(confusion_counts, out_path, title):
+    matrix = np.array(
+        [
+            [confusion_counts["tn"], confusion_counts["fp"]],
+            [confusion_counts["fn"], confusion_counts["tp"]],
+        ]
+    )
+
+    fig, ax = plt.subplots(figsize=(7, 6))
+    im = ax.imshow(matrix, cmap="Blues")
+    ax.set_xticks([0, 1], labels=["Predicted 0", "Predicted 1"])
+    ax.set_yticks([0, 1], labels=["Actual 0", "Actual 1"])
+    ax.set_title(title)
+
+    for i in range(matrix.shape[0]):
+        for j in range(matrix.shape[1]):
+            ax.text(j, i, str(matrix[i, j]), ha="center", va="center", color="black", fontsize=12)
+
+    fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+    fig.savefig(out_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
 def _build_shared_cv_splits(X, y):
     splitter = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
     return list(splitter.split(X, y))
@@ -169,25 +213,23 @@ def main():
 
     base_model = _build_model()
 
-    random_search = RandomizedSearchCV(
+    grid_search = GridSearchCV(
         estimator=base_model,
-        param_distributions=XGB_PARAM_DISTRIBUTIONS,
-        n_iter=RANDOM_SEARCH_ITER,
+        param_grid=XGB_PARAM_GRID,
         scoring="neg_log_loss",
         cv=shared_cv_splits,
         n_jobs=N_JOBS,
         refit=True,
-        random_state=RANDOM_STATE,
     )
-    random_search.fit(X_train, y_train)
-    model = random_search.best_estimator_
+    grid_search.fit(X_train, y_train)
+    model = grid_search.best_estimator_
 
     train_pred_class = model.predict(X_train)
     train_pred_prob = model.predict_proba(X_train)[:, 1]
     train_metrics = _compute_classification_metrics(y_train, train_pred_class, train_pred_prob)
 
     tuned_model = _build_model()
-    tuned_model.set_params(**random_search.best_params_)
+    tuned_model.set_params(**grid_search.best_params_)
     cv_log_loss_scores = -cross_val_score(
         tuned_model,
         X_train,
@@ -223,20 +265,28 @@ def main():
     )
     importance_table = importance_table.sort_values("importance", ascending=False)
 
+    validation_confusion = _confusion_counts(y_train, validation_pred_class)
+
     summary_path = OUT_DIR / "xgboost_binary_summary.txt"
     importance_path = OUT_DIR / "xgboost_binary_feature_importance.csv"
     metrics_path = OUT_DIR / "xgboost_binary_performance_metrics.csv"
+    confusion_path = OUT_DIR / "xgboost_binary_confusion_matrix.csv"
     predictions_path = OUT_DIR / "xgboost_binary_validation_predictions.csv"
     cv_path = OUT_DIR / "xgboost_binary_cross_validation_metrics.csv"
+    roc_plot_path = OUT_DIR / "xgboost_binary_validation_roc_curve.png"
+    calibration_plot_path = OUT_DIR / "xgboost_binary_validation_calibration_plot.png"
+    confusion_plot_path = OUT_DIR / "xgboost_binary_validation_confusion_matrix.png"
+    model_path = OUT_DIR / "xgboost_binary_model.joblib"
 
     with open(summary_path, "w", encoding="utf-8") as fh:
         fh.write("Binary XGBoost fitted on training data and evaluated with cross-validation\n\n")
         fh.write("Training observations used: {0}\n".format(train_model_df.shape[0]))
-        fh.write("Hyperparameters selected by randomized cross-validation search on the training data\n")
-        fh.write("Random search iterations: {0}\n".format(RANDOM_SEARCH_ITER))
+        fh.write("Hyperparameters selected by grid search cross-validation on the training data\n")
+        n_combinations = len(grid_search.cv_results_["params"])
+        fh.write("Grid search combinations: {0}\n".format(n_combinations))
         fh.write("Hyperparameter search focuses on theory-linked shrinkage, split acceptance, and tree complexity parameters\n")
-        fh.write("Best CV log loss during tuning: {0:.6f}\n".format(float(-random_search.best_score_)))
-        fh.write("Best parameters: {0}\n\n".format(random_search.best_params_))
+        fh.write("Best CV log loss during tuning: {0:.6f}\n".format(float(-grid_search.best_score_)))
+        fh.write("Best parameters: {0}\n\n".format(grid_search.best_params_))
         fh.write("Selected XGBoost hyperparameters\n")
         fh.write("n_estimators: {0}\n".format(fitted_xgb.n_estimators))
         fh.write("max_depth: {0}\n".format(fitted_xgb.max_depth))
@@ -258,9 +308,16 @@ def main():
         fh.write("Accuracy: {0:.6f}\n".format(validation_metrics["accuracy"]))
         fh.write("F1: {0:.6f}\n".format(validation_metrics["f1"]))
         fh.write("ROC AUC: {0:.6f}\n".format(validation_metrics["roc_auc"]))
-        fh.write("Log loss: {0:.6f}\n".format(validation_metrics["log_loss"]))
+        fh.write("Log loss: {0:.6f}\n\n".format(validation_metrics["log_loss"]))
+        fh.write("Validation confusion matrix at threshold 0.5\n")
+        fh.write("TN: {0}\n".format(validation_confusion["tn"]))
+        fh.write("FP: {0}\n".format(validation_confusion["fp"]))
+        fh.write("FN: {0}\n".format(validation_confusion["fn"]))
+        fh.write("TP: {0}\n".format(validation_confusion["tp"]))
+        fh.write("\nNote: Holdout test evaluation is reserved for 30_test_validation.py.\n")
 
     importance_table.to_csv(importance_path, index=False)
+    pd.DataFrame([{"sample": "validation_oof", **validation_confusion}]).to_csv(confusion_path, index=False)
 
     pd.DataFrame(
         [
@@ -304,11 +361,17 @@ def main():
 
     cv_results.to_csv(cv_path, index=False)
 
+    _plot_validation_roc(y_train, validation_pred_prob, roc_plot_path, "XGBoost")
+    _plot_validation_calibration(y_train, validation_pred_prob, calibration_plot_path)
+    _plot_confusion_matrix_heatmap(validation_confusion, confusion_plot_path, "OOF Validation Confusion Matrix")
+
+    joblib.dump(model, model_path)
+
     print("Binary XGBoost estimated on training data.")
     print("Training observations used: {0}".format(train_model_df.shape[0]))
-    print("Random search iterations: {0}".format(RANDOM_SEARCH_ITER))
-    print("Best CV log loss during tuning: {0:.4f}".format(float(-random_search.best_score_)))
-    print("Best parameters: {0}".format(random_search.best_params_))
+    print("Grid search combinations: {0}".format(len(grid_search.cv_results_["params"])))
+    print("Best CV log loss during tuning: {0:.4f}".format(float(-grid_search.best_score_)))
+    print("Best parameters: {0}".format(grid_search.best_params_))
     print("Train accuracy: {0:.4f}".format(train_metrics["accuracy"]))
     print("Train F1: {0:.4f}".format(train_metrics["f1"]))
     print("Train ROC AUC: {0:.4f}".format(train_metrics["roc_auc"]))
@@ -322,6 +385,11 @@ def main():
     print("Saved performance metrics to: {0}".format(metrics_path))
     print("Saved cross-validation metrics to: {0}".format(cv_path))
     print("Saved validation predictions to: {0}".format(predictions_path))
+    print("Saved confusion matrix to: {0}".format(confusion_path))
+    print("Saved ROC plot to: {0}".format(roc_plot_path))
+    print("Saved calibration plot to: {0}".format(calibration_plot_path))
+    print("Saved confusion matrix plot to: {0}".format(confusion_plot_path))
+    print("Saved model to: {0}".format(model_path))
 
 
 if __name__ == "__main__":

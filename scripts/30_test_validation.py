@@ -1,28 +1,43 @@
 from pathlib import Path
 import importlib.util
 
+import joblib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from sklearn.calibration import calibration_curve
-from sklearn.metrics import roc_auc_score, roc_curve
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    f1_score,
+    log_loss,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+    roc_curve,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
+TEST_PATH = PROJECT_ROOT / "outputs" / "train_test" / "test.parquet"
+
 LOGIT_SCRIPT = PROJECT_ROOT / "scripts" / "21_logit_model_b.py"
 LASSO_SCRIPT = PROJECT_ROOT / "scripts" / "22_Lasso_model_b.py"
+XGBOOST_SCRIPT = PROJECT_ROOT / "scripts" / "23_XGBoost.py"
 
-LOGIT_METRICS_PATH = PROJECT_ROOT / "outputs" / "ols_binary_baseline" / "ols_b_performance_metrics.csv"
-LASSO_METRICS_PATH = PROJECT_ROOT / "outputs" / "lasso_binary" / "lasso_binary_performance_metrics.csv"
-LOGIT_PREDICTIONS_PATH = PROJECT_ROOT / "outputs" / "ols_binary_baseline" / "ols_b_test_predictions.csv"
-LASSO_PREDICTIONS_PATH = PROJECT_ROOT / "outputs" / "lasso_binary" / "lasso_binary_test_predictions.csv"
+LOGIT_MODEL_PATH = PROJECT_ROOT / "outputs" / "ols_binary_baseline" / "logit_binary_model.joblib"
+LASSO_MODEL_PATH = PROJECT_ROOT / "outputs" / "lasso_binary" / "lasso_binary_model.joblib"
+XGBOOST_MODEL_PATH = PROJECT_ROOT / "outputs" / "xgboost_binary" / "xgboost_binary_model.joblib"
 
 OUT_DIR = PROJECT_ROOT / "outputs" / "test_validation"
 SUMMARY_PATH = OUT_DIR / "test_validation_summary.csv"
+PREDICTIONS_PATH = OUT_DIR / "test_validation_predictions.csv"
 ROC_PLOT_PATH = OUT_DIR / "test_validation_roc_curve.png"
 CALIBRATION_PLOT_PATH = OUT_DIR / "test_validation_calibration_plot.png"
 CONFUSION_PLOT_PATH = OUT_DIR / "test_validation_confusion_matrices.png"
+
+CLASSIFICATION_THRESHOLD = 0.5
 
 
 def _load_module(module_path, module_name):
@@ -32,44 +47,24 @@ def _load_module(module_path, module_name):
     return module
 
 
-def _read_holdout_metrics(path, model_name):
-    metrics = pd.read_csv(path)
-    holdout = metrics.loc[metrics["sample"] == "test_holdout"].copy()
-    if holdout.empty:
-        raise ValueError("No 'test_holdout' row found in {0}".format(path))
-
-    holdout.insert(0, "model", model_name)
-    return holdout
-
-
-def _read_test_predictions(path, model_name):
-    preds = pd.read_csv(path)
-    preds = preds.copy()
-
-    rename_map = {}
-    if "predicted_binary_0_5" in preds.columns and "predicted_binary_default_threshold" not in preds.columns:
-        rename_map["predicted_binary_0_5"] = "predicted_binary_default_threshold"
-    if "predicted_probability_test" in preds.columns and "predicted_probability" not in preds.columns:
-        rename_map["predicted_probability_test"] = "predicted_probability"
-    if rename_map:
-        preds = preds.rename(columns=rename_map)
-
-    required_cols = [
-        "actual_binary",
-        "predicted_probability",
-        "predicted_binary_default_threshold",
-    ]
-    missing = [col for col in required_cols if col not in preds.columns]
-    if missing:
-        raise ValueError("Missing required prediction columns in {0}: {1}".format(path, missing))
-
-    preds.insert(0, "model", model_name)
-    return preds
+def _compute_metrics(y_true, y_pred_class, y_pred_prob):
+    return {
+        "accuracy": float(accuracy_score(y_true, y_pred_class)),
+        "precision": float(precision_score(y_true, y_pred_class, zero_division=0)),
+        "recall": float(recall_score(y_true, y_pred_class, zero_division=0)),
+        "f1": float(f1_score(y_true, y_pred_class, zero_division=0)),
+        "roc_auc": float(roc_auc_score(y_true, y_pred_prob)),
+        "log_loss": float(log_loss(y_true, y_pred_prob)),
+    }
 
 
-def _plot_test_roc_comparison(prediction_frames, out_path):
+def _confusion_counts(y_true, y_pred_class):
+    tn, fp, fn, tp = confusion_matrix(y_true, y_pred_class, labels=[0, 1]).ravel()
+    return {"tn": int(tn), "fp": int(fp), "fn": int(fn), "tp": int(tp)}
+
+
+def _plot_roc_comparison(prediction_frames, out_path):
     fig, ax = plt.subplots(figsize=(8, 6))
-
     for frame in prediction_frames:
         y_true = frame["actual_binary"].values
         y_prob = frame["predicted_probability"].values
@@ -77,7 +72,6 @@ def _plot_test_roc_comparison(prediction_frames, out_path):
         auc = roc_auc_score(y_true, y_prob)
         fpr, tpr, _ = roc_curve(y_true, y_prob)
         ax.plot(fpr, tpr, linewidth=2, label="{0} (AUC = {1:.3f})".format(model_name, auc))
-
     ax.plot([0, 1], [0, 1], linestyle="--", linewidth=1.5, color="gray", label="No-skill baseline")
     ax.set_xlabel("False Positive Rate")
     ax.set_ylabel("True Positive Rate")
@@ -88,16 +82,14 @@ def _plot_test_roc_comparison(prediction_frames, out_path):
     plt.close(fig)
 
 
-def _plot_test_calibration_comparison(prediction_frames, out_path, n_bins=10):
+def _plot_calibration_comparison(prediction_frames, out_path, n_bins=10):
     fig, ax = plt.subplots(figsize=(8, 6))
-
     for frame in prediction_frames:
         y_true = frame["actual_binary"].values
         y_prob = frame["predicted_probability"].values
         model_name = frame["model"].iloc[0]
         frac_pos, mean_pred = calibration_curve(y_true, y_prob, n_bins=n_bins, strategy="uniform")
         ax.plot(mean_pred, frac_pos, marker="o", linewidth=2, label=model_name)
-
     ax.plot([0, 1], [0, 1], linestyle="--", linewidth=1.5, color="gray", label="Perfect calibration")
     ax.set_xlabel("Mean Predicted Probability")
     ax.set_ylabel("Observed Positive Rate")
@@ -108,37 +100,28 @@ def _plot_test_calibration_comparison(prediction_frames, out_path, n_bins=10):
     plt.close(fig)
 
 
-def _plot_test_confusion_matrices(prediction_frames, out_path):
+def _plot_confusion_matrices(prediction_frames, out_path):
     fig, axes = plt.subplots(1, len(prediction_frames), figsize=(6 * len(prediction_frames), 5))
     if len(prediction_frames) == 1:
         axes = [axes]
-
     for ax, frame in zip(axes, prediction_frames):
         model_name = frame["model"].iloc[0]
+        y_true = frame["actual_binary"].values
+        y_pred = frame["predicted_binary"].values
         matrix = np.array(
             [
-                [
-                    int(((frame["actual_binary"] == 0) & (frame["predicted_binary_default_threshold"] == 0)).sum()),
-                    int(((frame["actual_binary"] == 0) & (frame["predicted_binary_default_threshold"] == 1)).sum()),
-                ],
-                [
-                    int(((frame["actual_binary"] == 1) & (frame["predicted_binary_default_threshold"] == 0)).sum()),
-                    int(((frame["actual_binary"] == 1) & (frame["predicted_binary_default_threshold"] == 1)).sum()),
-                ],
+                [int(((y_true == 0) & (y_pred == 0)).sum()), int(((y_true == 0) & (y_pred == 1)).sum())],
+                [int(((y_true == 1) & (y_pred == 0)).sum()), int(((y_true == 1) & (y_pred == 1)).sum())],
             ]
         )
-
         im = ax.imshow(matrix, cmap="Blues")
         ax.set_xticks([0, 1], labels=["Predicted 0", "Predicted 1"])
         ax.set_yticks([0, 1], labels=["Actual 0", "Actual 1"])
         ax.set_title(model_name)
-
         for i in range(matrix.shape[0]):
             for j in range(matrix.shape[1]):
                 ax.text(j, i, str(matrix[i, j]), ha="center", va="center", color="black", fontsize=12)
-
         fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-
     fig.suptitle("Holdout Test Confusion Matrices", fontsize=14)
     fig.savefig(out_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
@@ -147,35 +130,76 @@ def _plot_test_confusion_matrices(prediction_frames, out_path):
 def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
+    test_df = pd.read_parquet(TEST_PATH)
+
+    # Load model modules (for preprocessing functions only — no training is run)
     logit_module = _load_module(LOGIT_SCRIPT, "logit_model_b")
     lasso_module = _load_module(LASSO_SCRIPT, "lasso_model_b")
+    xgb_module = _load_module(XGBOOST_SCRIPT, "xgboost_model")
 
-    logit_module.main(evaluate_test=True)
-    lasso_module.main(evaluate_test=True)
+    # Load trained models saved by scripts 21, 22, 23
+    logit_model = joblib.load(LOGIT_MODEL_PATH)
+    lasso_model = joblib.load(LASSO_MODEL_PATH)
+    xgb_model = joblib.load(XGBOOST_MODEL_PATH)
 
-    holdout_metrics = pd.concat(
-        [
-            _read_holdout_metrics(LOGIT_METRICS_PATH, "baseline_logit"),
-            _read_holdout_metrics(LASSO_METRICS_PATH, "lasso_logit_l1"),
-        ],
-        ignore_index=True,
-    )
+    # Preprocess test data for each model using their own prepare functions
+    logit_test_df, _, logit_feature_cols, _ = logit_module._prepare_model_data(test_df, logit_module.LAG_DEPTH)
+    lasso_test_df, _, lasso_feature_cols, _ = lasso_module._prepare_data(test_df)
+    xgb_test_df, _, xgb_feature_cols = xgb_module._prepare_model_data(test_df)
+    xgb_module._set_categorical_dtypes(xgb_test_df)
 
-    holdout_metrics.to_csv(SUMMARY_PATH, index=False)
-
-    test_prediction_frames = [
-        _read_test_predictions(LOGIT_PREDICTIONS_PATH, "baseline_logit"),
-        _read_test_predictions(LASSO_PREDICTIONS_PATH, "lasso_logit_l1"),
+    # Generate predictions on the held-out test set
+    model_specs = [
+        ("baseline_logit", logit_model, logit_test_df, logit_feature_cols, logit_module.TARGET_COL),
+        ("lasso_logit_l1", lasso_model, lasso_test_df, lasso_feature_cols, lasso_module.TARGET_COL),
+        ("xgboost", xgb_model, xgb_test_df, xgb_feature_cols, xgb_module.TARGET_COL),
     ]
 
-    _plot_test_roc_comparison(test_prediction_frames, ROC_PLOT_PATH)
-    _plot_test_calibration_comparison(test_prediction_frames, CALIBRATION_PLOT_PATH)
-    _plot_test_confusion_matrices(test_prediction_frames, CONFUSION_PLOT_PATH)
+    results = []
+    prediction_frames = []
 
-    print("Saved combined holdout test validation summary to: {0}".format(SUMMARY_PATH))
-    print("Saved holdout test ROC comparison to: {0}".format(ROC_PLOT_PATH))
-    print("Saved holdout test calibration comparison to: {0}".format(CALIBRATION_PLOT_PATH))
-    print("Saved holdout test confusion matrices to: {0}".format(CONFUSION_PLOT_PATH))
+    for model_name, model, model_test_df, feature_cols, target_col in model_specs:
+        X_test = model_test_df[feature_cols]
+        y_test = model_test_df[target_col].astype(int)
+        y_prob = model.predict_proba(X_test)[:, 1]
+        y_pred = (y_prob >= CLASSIFICATION_THRESHOLD).astype(int)
+
+        metrics = _compute_metrics(y_test, y_pred, y_prob)
+        confusion = _confusion_counts(y_test, y_pred)
+        results.append({"model": model_name, "n_test": len(y_test), **metrics, **confusion})
+
+        prediction_frames.append(
+            pd.DataFrame(
+                {
+                    "model": model_name,
+                    "actual_binary": y_test.values,
+                    "predicted_probability": y_prob,
+                    "predicted_binary": y_pred,
+                }
+            )
+        )
+
+    summary_df = pd.DataFrame(results)
+    summary_df.to_csv(SUMMARY_PATH, index=False)
+
+    pd.concat(prediction_frames, ignore_index=True).to_csv(PREDICTIONS_PATH, index=False)
+
+    _plot_roc_comparison(prediction_frames, ROC_PLOT_PATH)
+    _plot_calibration_comparison(prediction_frames, CALIBRATION_PLOT_PATH)
+    _plot_confusion_matrices(prediction_frames, CONFUSION_PLOT_PATH)
+
+    print("Holdout test validation complete.")
+    for row in results:
+        print(
+            "{0}: n={1}, ROC AUC={2:.4f}, log loss={3:.4f}, accuracy={4:.4f}, F1={5:.4f}".format(
+                row["model"], row["n_test"], row["roc_auc"], row["log_loss"], row["accuracy"], row["f1"]
+            )
+        )
+    print("Saved summary to: {0}".format(SUMMARY_PATH))
+    print("Saved predictions to: {0}".format(PREDICTIONS_PATH))
+    print("Saved ROC plot to: {0}".format(ROC_PLOT_PATH))
+    print("Saved calibration plot to: {0}".format(CALIBRATION_PLOT_PATH))
+    print("Saved confusion matrices to: {0}".format(CONFUSION_PLOT_PATH))
 
 
 if __name__ == "__main__":

@@ -10,10 +10,10 @@ from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, log_loss
 from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
+import joblib
 
 
-TRAIN_PATH = Path("outputs/train_test/train_continuous.parquet")
-TEST_PATH = Path("outputs/train_test/test_continuous.parquet")
+TRAIN_PATH = Path("outputs/train_test/train.parquet")
 OUT_DIR = Path("outputs/ols_binary_baseline")
 
 SOURCE_TARGET_COL = "NET IRR (%)"
@@ -44,6 +44,8 @@ CATEGORICAL_CONTROLS = [
     "Secondary industry",
     "GEOGRAPHIC FOCUS",
     "COUNTRY",
+    "Geographic diversification",
+    "Industry diversification",
 ]
 
 LAGGED_BASE_VARS = [
@@ -296,7 +298,7 @@ def _plot_confusion_matrix_heatmap(confusion_counts, out_path, title):
     plt.close(fig)
 
 
-def main(evaluate_test=False):
+def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     train_df = pd.read_parquet(TRAIN_PATH)
@@ -333,42 +335,19 @@ def main(evaluate_test=False):
         }
     ).sort_values("coef", ascending=False)
 
-    desc_rows = [_sample_stats(train_model_df, "train")]
-    test_metrics = None
-    test_confusion = None
-    test_model_df = None
-    test_prep_info = None
-    test_prob = None
-    test_pred = None
-
-    if evaluate_test:
-        test_df = pd.read_parquet(TEST_PATH)
-        test_model_df, _, _, test_prep_info = _prepare_model_data(test_df, lag_depth)
-
-        if test_model_df.empty:
-            raise ValueError("No test observations left after preprocessing.")
-
-        X_test = test_model_df[feature_cols]
-        y_test = test_model_df[TARGET_COL].astype(int)
-        test_prob = model.predict_proba(X_test)[:, 1]
-        test_pred = (test_prob >= CLASSIFICATION_THRESHOLD).astype(int)
-        test_metrics = _compute_metrics(y_test, test_pred, test_prob)
-        test_confusion = _confusion_counts(y_test, test_pred)
-        desc_rows.append(_sample_stats(test_model_df, "test"))
-
-    desc_stats = pd.DataFrame(desc_rows)
+    desc_stats = pd.DataFrame([_sample_stats(train_model_df, "train")])
 
     summary_path = OUT_DIR / "ols_b_summary.txt"
     coeffs_path = OUT_DIR / "ols_b_coefficients.csv"
     desc_path = OUT_DIR / "ols_b_descriptive_statistics.csv"
     metrics_path = OUT_DIR / "ols_b_performance_metrics.csv"
     confusion_path = OUT_DIR / "ols_b_confusion_matrix.csv"
-    predictions_path = OUT_DIR / "ols_b_test_predictions.csv"
     cv_path = OUT_DIR / "ols_b_cross_validation_metrics.csv"
     validation_predictions_path = OUT_DIR / "ols_b_validation_predictions.csv"
     validation_roc_plot_path = OUT_DIR / "ols_b_validation_roc_curve.png"
     validation_calibration_plot_path = OUT_DIR / "ols_b_validation_calibration_plot.png"
     validation_confusion_plot_path = OUT_DIR / "ols_b_validation_confusion_matrix.png"
+    model_path = OUT_DIR / "logit_binary_model.joblib"
 
     with open(summary_path, "w", encoding="utf-8") as fh:
         fh.write("Binary baseline logistic regression estimated with sklearn\n\n")
@@ -378,59 +357,33 @@ def main(evaluate_test=False):
         fh.write("Estimator: LogisticRegression\n")
         fh.write("CV folds: {0}\n".format(CV_FOLDS))
         fh.write("Model tuning: none\n")
-        fh.write("Diversification variables excluded: Geographic diversification, Industry diversification\n\n")
+        fh.write("Diversification variables: one-hot encoded as categorical\n\n")
         fh.write("Data retained after preprocessing\n")
         fh.write(
-            "Training rows before/after dropna: {0}/{1} (dropped: {2})\n".format(
+            "Training rows before/after dropna: {0}/{1} (dropped: {2})\n\n".format(
                 train_prep_info["rows_before_dropna"],
                 train_prep_info["rows_after_dropna"],
                 train_prep_info["rows_dropped_dropna"],
             )
         )
-        fh.write(
-            "\n"
-        )
         fh.write("Training-fit metrics\n")
         fh.write("Accuracy: {0:.6f}\n".format(train_metrics["accuracy"]))
         fh.write("ROC AUC: {0:.6f}\n".format(train_metrics["roc_auc"]))
         fh.write("Log loss: {0:.6f}\n\n".format(train_metrics["log_loss"]))
-        fh.write("Validation metrics from 5-fold out-of-fold predictions on training data\n")
+        fh.write("Validation metrics from {0}-fold out-of-fold predictions on training data\n".format(CV_FOLDS))
         fh.write("Accuracy: {0:.6f}\n".format(validation_metrics["accuracy"]))
         fh.write("ROC AUC: {0:.6f}\n".format(validation_metrics["roc_auc"]))
         fh.write("Log loss: {0:.6f}\n".format(validation_metrics["log_loss"]))
         fh.write("Mean CV accuracy: {0:.6f}\n".format(float(cv_results["accuracy"].mean())))
         fh.write("Mean CV ROC AUC: {0:.6f}\n".format(float(cv_results["roc_auc"].mean())))
         fh.write("Mean CV log loss: {0:.6f}\n\n".format(float(cv_results["log_loss"].mean())))
-        fh.write("Classification threshold used: {0:.1f} (fixed threshold)\n\n".format(CLASSIFICATION_THRESHOLD))
+        fh.write("Classification threshold: {0:.1f}\n\n".format(CLASSIFICATION_THRESHOLD))
         fh.write("Validation confusion matrix at threshold {0:.1f}\n".format(CLASSIFICATION_THRESHOLD))
         fh.write("TN: {0}\n".format(validation_confusion["tn"]))
         fh.write("FP: {0}\n".format(validation_confusion["fp"]))
         fh.write("FN: {0}\n".format(validation_confusion["fn"]))
         fh.write("TP: {0}\n".format(validation_confusion["tp"]))
-
-        if evaluate_test:
-            fh.write("\n")
-            fh.write(
-                "Test rows before/after dropna: {0}/{1} (dropped: {2})\n\n".format(
-                    test_prep_info["rows_before_dropna"],
-                    test_prep_info["rows_after_dropna"],
-                    test_prep_info["rows_dropped_dropna"],
-                )
-            )
-            fh.write("Test set metrics at threshold {0:.1f}\n".format(CLASSIFICATION_THRESHOLD))
-            fh.write("Accuracy: {0:.6f}\n".format(test_metrics["accuracy"]))
-            fh.write("Precision: {0:.6f}\n".format(test_metrics["precision"]))
-            fh.write("Recall: {0:.6f}\n".format(test_metrics["recall"]))
-            fh.write("F1: {0:.6f}\n".format(test_metrics["f1"]))
-            fh.write("ROC AUC: {0:.6f}\n".format(test_metrics["roc_auc"]))
-            fh.write("Log loss: {0:.6f}\n".format(test_metrics["log_loss"]))
-            fh.write("TN: {0}\n".format(test_confusion["tn"]))
-            fh.write("FP: {0}\n".format(test_confusion["fp"]))
-            fh.write("FN: {0}\n".format(test_confusion["fn"]))
-            fh.write("TP: {0}\n\n".format(test_confusion["tp"]))
-            fh.write("Note: Holdout test set used for final unbiased evaluation.\n")
-        else:
-            fh.write("\n\nNote: Holdout test evaluation is intentionally excluded from this script.\n")
+        fh.write("\nNote: Holdout test evaluation is reserved for 30_test_validation.py.\n")
 
     coefficient_table.to_csv(coeffs_path, index=False)
     cv_results.to_csv(cv_path, index=False)
@@ -468,29 +421,11 @@ def main(evaluate_test=False):
             },
         ]
     )
-    if evaluate_test:
-        metrics_rows = pd.concat(
-            [metrics_rows, pd.DataFrame([{"sample": "test_holdout", **test_metrics}])],
-            ignore_index=True,
-        )
     metrics_rows.to_csv(metrics_path, index=False)
 
-    confusion_rows = pd.DataFrame([{"sample": "validation_oof", **validation_confusion}])
-    if evaluate_test:
-        confusion_rows = pd.concat(
-            [confusion_rows, pd.DataFrame([{"sample": "test_holdout", **test_confusion}])],
-            ignore_index=True,
-        )
-        pd.DataFrame([test_confusion]).to_csv(OUT_DIR / "ols_b_test_confusion_matrix.csv", index=False)
-        pd.DataFrame(
-            {
-                "actual_binary": y_test.values,
-                "predicted_probability": test_prob,
-                "predicted_binary_default_threshold": test_pred,
-                "actual_net_irr_pct": test_model_df[SOURCE_TARGET_COL].values,
-            }
-        ).to_csv(predictions_path, index=False)
-    confusion_rows.to_csv(confusion_path, index=False)
+    pd.DataFrame([{"sample": "validation_oof", **validation_confusion}]).to_csv(confusion_path, index=False)
+
+    joblib.dump(model, model_path)
 
     print("Binary baseline logistic regression estimated on training data.")
     print("Training observations used: {0}".format(train_model_df.shape[0]))
@@ -498,22 +433,12 @@ def main(evaluate_test=False):
     print("Validation log loss (OOF): {0:.4f}".format(validation_metrics["log_loss"]))
     print("Validation ROC AUC (OOF): {0:.4f}".format(validation_metrics["roc_auc"]))
     print("Mean CV log loss: {0:.4f}".format(float(cv_results["log_loss"].mean())))
-    if evaluate_test:
-        print("Test observations used: {0}".format(test_model_df.shape[0]))
-        print("Test ROC AUC (holdout): {0:.4f}".format(test_metrics["roc_auc"]))
+    print("Saved model to: {0}".format(model_path))
     print("Saved summary to: {0}".format(summary_path))
     print("Saved coefficients to: {0}".format(coeffs_path))
-    print("Saved descriptive statistics to: {0}".format(desc_path))
     print("Saved performance metrics to: {0}".format(metrics_path))
-    print("Saved confusion matrix to: {0}".format(confusion_path))
     print("Saved cross-validation metrics to: {0}".format(cv_path))
     print("Saved validation predictions to: {0}".format(validation_predictions_path))
-    print("Saved validation ROC plot to: {0}".format(validation_roc_plot_path))
-    print("Saved validation calibration plot to: {0}".format(validation_calibration_plot_path))
-    print("Saved validation confusion matrix plot to: {0}".format(validation_confusion_plot_path))
-    if evaluate_test:
-        print("Saved test predictions to: {0}".format(predictions_path))
-        print("Saved test confusion matrix to: {0}".format(OUT_DIR / "ols_b_test_confusion_matrix.csv"))
 
 
 if __name__ == "__main__":
