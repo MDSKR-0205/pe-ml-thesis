@@ -14,17 +14,16 @@ import joblib
 
 
 TRAIN_PATH = Path("outputs/train_test/train.parquet")
-OUT_DIR = Path("outputs/ols_binary_baseline")
+OUT_DIR = Path("outputs/logit_binary_baseline")
 
 SOURCE_TARGET_COL = "NET IRR (%)"
 TARGET_COL = "NET IRR Binary"
-# Threshold reflects the S&P 500 public-market-equivalent return over the investment period.
 BINARY_THRESHOLD = 7.7
 CLASSIFICATION_THRESHOLD = 0.5
-# Fixed at 5 to match the LASSO specification, with L1 regularization handling variable selection there.
-LAG_DEPTH = 5
+LAG_DEPTH = 1
 CV_FOLDS = 5
 RANDOM_STATE = 42
+
 
 NORMALIZED_CONTROLS = [
     "FUND SIZE_NORMALIZED",
@@ -134,6 +133,7 @@ def _build_pipeline(numeric_features):
         solver="lbfgs",
         max_iter=5000,
         random_state=RANDOM_STATE,
+        class_weight="balanced",
     )
 
     return Pipeline(
@@ -337,16 +337,16 @@ def main():
 
     desc_stats = pd.DataFrame([_sample_stats(train_model_df, "train")])
 
-    summary_path = OUT_DIR / "ols_b_summary.txt"
-    coeffs_path = OUT_DIR / "ols_b_coefficients.csv"
-    desc_path = OUT_DIR / "ols_b_descriptive_statistics.csv"
-    metrics_path = OUT_DIR / "ols_b_performance_metrics.csv"
-    confusion_path = OUT_DIR / "ols_b_confusion_matrix.csv"
-    cv_path = OUT_DIR / "ols_b_cross_validation_metrics.csv"
-    validation_predictions_path = OUT_DIR / "ols_b_validation_predictions.csv"
-    validation_roc_plot_path = OUT_DIR / "ols_b_validation_roc_curve.png"
-    validation_calibration_plot_path = OUT_DIR / "ols_b_validation_calibration_plot.png"
-    validation_confusion_plot_path = OUT_DIR / "ols_b_validation_confusion_matrix.png"
+    summary_path = OUT_DIR / "logit_b_summary.txt"
+    coeffs_path = OUT_DIR / "logit_b_coefficients.csv"
+    desc_path = OUT_DIR / "logit_b_descriptive_statistics.csv"
+    metrics_path = OUT_DIR / "logit_b_performance_metrics.csv"
+    confusion_path = OUT_DIR / "logit_b_confusion_matrix.csv"
+    cv_path = OUT_DIR / "logit_b_cross_validation_metrics.csv"
+    validation_predictions_path = OUT_DIR / "logit_b_validation_predictions.csv"
+    validation_roc_plot_path = OUT_DIR / "logit_b_validation_roc_curve.png"
+    validation_calibration_plot_path = OUT_DIR / "logit_b_validation_calibration_plot.png"
+    validation_confusion_plot_path = OUT_DIR / "logit_b_validation_confusion_matrix.png"
     model_path = OUT_DIR / "logit_binary_model.joblib"
 
     with open(summary_path, "w", encoding="utf-8") as fh:

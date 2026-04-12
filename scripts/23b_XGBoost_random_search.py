@@ -117,7 +117,7 @@ def _set_categorical_dtypes(df):
         df[col] = df[col].astype("category")
 
 
-def _build_model():
+def _build_model(scale_pos_weight=1.0):
     return XGBClassifier(
         n_estimators=200,
         max_depth=6,
@@ -133,6 +133,7 @@ def _build_model():
         enable_categorical=True,
         tree_method="hist",
         random_state=RANDOM_STATE,
+        scale_pos_weight=scale_pos_weight,
     )
 
 
@@ -214,7 +215,12 @@ def main():
     y_train = train_model_df[TARGET_COL].astype(int)
     shared_cv_splits = _build_shared_cv_splits(X_train, y_train)
 
-    base_model = _build_model()
+    scale_pos_weight = float((y_train == 0).sum()) / float((y_train == 1).sum())
+    print("scale_pos_weight: {0:.4f} (n_neg={1}, n_pos={2})".format(
+        scale_pos_weight, int((y_train == 0).sum()), int((y_train == 1).sum())
+    ))
+
+    base_model = _build_model(scale_pos_weight=scale_pos_weight)
 
     random_search = RandomizedSearchCV(
         estimator=base_model,
@@ -233,7 +239,7 @@ def main():
     train_pred_prob = model.predict_proba(X_train)[:, 1]
     train_metrics = _compute_classification_metrics(y_train, train_pred_class, train_pred_prob)
 
-    tuned_model = _build_model()
+    tuned_model = _build_model(scale_pos_weight=scale_pos_weight)
     tuned_model.set_params(**random_search.best_params_)
     cv_log_loss_scores = -cross_val_score(
         tuned_model,

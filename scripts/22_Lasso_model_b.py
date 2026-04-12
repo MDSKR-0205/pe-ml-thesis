@@ -25,7 +25,7 @@ CLASSIFICATION_THRESHOLD = 0.5
 # Fixed by design so L1 regularization can handle variable selection across all lag candidates.
 LAG_DEPTH = 5
 CV_FOLDS = 5
-INNER_CV_FOLDS = 3
+INNER_CV_FOLDS = 5
 RANDOM_STATE = 42
 
 NORMALIZED_CONTROLS = [
@@ -136,7 +136,7 @@ def _build_model(numeric_features):
         random_state=RANDOM_STATE,
         refit=True,
         n_jobs=-1,
-        class_weight="balanced",   # <-- important for handling class imbalance
+        class_weight="balanced",
     )
 
     return Pipeline(
