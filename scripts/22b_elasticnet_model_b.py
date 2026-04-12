@@ -23,7 +23,7 @@ BINARY_THRESHOLD = 7.7
 CLASSIFICATION_THRESHOLD = 0.5
 LAG_DEPTH = 5
 CV_FOLDS = 5
-INNER_CV_FOLDS = 3
+INNER_CV_FOLDS = 5
 RANDOM_STATE = 42
 
 # l1_ratio=1.0 is pure LASSO, l1_ratio=0.0 is pure Ridge
@@ -135,6 +135,7 @@ def _build_model(numeric_features):
         random_state=RANDOM_STATE,
         refit=True,
         n_jobs=-1,
+        class_weight="balanced",
     )
 
     return Pipeline(
@@ -174,7 +175,15 @@ def _cross_validate_model(model_df, numeric_features, feature_cols):
 
     y_all = model_df[TARGET_COL].astype(int).values
 
+    n_cs = 20  # len(np.logspace(-3, 3, 20))
+    models_per_fold = n_cs * len(L1_RATIOS) * INNER_CV_FOLDS + 1  # +1 for refit
+    total_models = CV_FOLDS * models_per_fold
+    print("Outer CV: {0} folds × {1} inner fits (C={2} × l1_ratios={3} × {4} inner folds + refit) = {5} total model fits".format(
+        CV_FOLDS, models_per_fold, n_cs, len(L1_RATIOS), INNER_CV_FOLDS, total_models,
+    ))
+
     for fold_no, (train_idx, val_idx) in enumerate(kf.split(model_df, y_all), start=1):
+        print("  Fitting fold {0}/{1} ...".format(fold_no, CV_FOLDS), flush=True)
         fold_train = model_df.iloc[train_idx].copy().reset_index(drop=True)
         fold_val = model_df.iloc[val_idx].copy().reset_index(drop=True)
 
@@ -185,6 +194,11 @@ def _cross_validate_model(model_df, numeric_features, feature_cols):
 
         model = _build_model(numeric_features)
         model.fit(X_train, y_train)
+        print("  Fold {0}/{1} done — chosen C={2:.4f}, l1_ratio={3:.2f}".format(
+            fold_no, CV_FOLDS,
+            float(model.named_steps["model"].C_[0]),
+            float(model.named_steps["model"].l1_ratio_[0]),
+        ), flush=True)
 
         val_prob = model.predict_proba(X_val)[:, 1]
         val_pred = (val_prob >= CLASSIFICATION_THRESHOLD).astype(int)
@@ -214,6 +228,7 @@ def _cross_validate_model(model_df, numeric_features, feature_cols):
             }
         )
 
+    print("All {0} outer folds complete ({1} total model fits).".format(CV_FOLDS, total_models))
     cv_results = pd.DataFrame(rows)
     validation_y = model_df[TARGET_COL].astype(int)
     validation_metrics = _compute_metrics(validation_y, oof_pred, oof_prob)
@@ -333,7 +348,7 @@ def _plot_confusion_matrix_heatmap(confusion_counts, out_path, title):
 def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    train_df = pd.read_parquet(TRAIN_PATH)
+    train_df = pd.read_parquet(TRAIN_PATH)  
 
     train_model_df, numeric_features, feature_cols, train_prep_info = _prepare_data(train_df)
 

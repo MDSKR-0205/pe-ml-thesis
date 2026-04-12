@@ -54,18 +54,18 @@ def main():
     if df.empty:
         raise ValueError("No observations left after filtering the dataset.")
 
+    df[TARGET_BINARY_COL] = (df[TARGET_COL] > BINARY_THRESHOLD).astype(int)
+
     row_ids = df.index.to_list()
     train_ids, test_ids = train_test_split(
         row_ids,
         test_size=TEST_SIZE,
         random_state=RANDOM_STATE,
+        stratify=df[TARGET_BINARY_COL],
     )
 
     train_df = df.loc[train_ids].copy().sort_index().reset_index(drop=True)
     test_df = df.loc[test_ids].copy().sort_index().reset_index(drop=True)
-
-    train_df[TARGET_BINARY_COL] = (train_df[TARGET_COL] > BINARY_THRESHOLD).astype(int)
-    test_df[TARGET_BINARY_COL] = (test_df[TARGET_COL] > BINARY_THRESHOLD).astype(int)
 
     train_path = OUT_DIR / "train.parquet"
     test_path = OUT_DIR / "test.parquet"
