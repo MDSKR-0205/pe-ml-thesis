@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 from sklearn.calibration import calibration_curve
 from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, log_loss, roc_auc_score, roc_curve
-from sklearn.model_selection import GridSearchCV, StratifiedKFold, cross_val_predict, cross_val_score
+from sklearn.model_selection import GridSearchCV, StratifiedKFold
 from xgboost import XGBClassifier
 
 
@@ -16,6 +16,7 @@ OUT_DIR = Path("outputs/xgboost_binary")
 TARGET_COL = "NET IRR Binary"
 SOURCE_TARGET_COL = "NET IRR (%)"
 CV_FOLDS = 5
+INNER_CV_FOLDS = 5
 RANDOM_STATE = 42
 N_JOBS = -1
 
@@ -198,6 +199,50 @@ def _build_shared_cv_splits(X, y):
     return list(splitter.split(X, y))
 
 
+def _nested_cross_validate(X, y, outer_splits, scale_pos_weight):
+    oof_prob = np.zeros(len(y), dtype=float)
+    oof_pred = np.zeros(len(y), dtype=int)
+    rows = []
+    best_params_per_fold = []
+
+    for fold_no, (train_idx, val_idx) in enumerate(outer_splits, start=1):
+        X_tr = X.iloc[train_idx]
+        X_val = X.iloc[val_idx]
+        y_tr = y.iloc[train_idx]
+        y_val = y.iloc[val_idx]
+
+        inner_cv = StratifiedKFold(n_splits=INNER_CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
+        gs = GridSearchCV(
+            estimator=_build_model(scale_pos_weight=scale_pos_weight),
+            param_grid=XGB_PARAM_GRID,
+            scoring="neg_log_loss",
+            cv=inner_cv,
+            n_jobs=N_JOBS,
+            refit=True,
+        )
+        gs.fit(X_tr, y_tr)
+
+        val_prob = gs.predict_proba(X_val)[:, 1]
+        val_pred = (val_prob >= 0.5).astype(int)
+        oof_prob[val_idx] = val_prob
+        oof_pred[val_idx] = val_pred
+
+        fold_metrics = _compute_classification_metrics(y_val, val_pred, val_prob)
+        rows.append({
+            "fold": fold_no,
+            "n_train": len(train_idx),
+            "n_validation": len(val_idx),
+            "best_inner_cv_log_loss": float(-gs.best_score_),
+            "best_params": str(gs.best_params_),
+            **fold_metrics,
+        })
+        best_params_per_fold.append(gs.best_params_)
+        print("Outer fold {0}/{1} complete. Best params: {2}".format(fold_no, CV_FOLDS, gs.best_params_))
+
+    cv_results = pd.DataFrame(rows)
+    return cv_results, oof_prob, oof_pred, best_params_per_fold
+
+
 def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -210,56 +255,36 @@ def main():
 
     X_train = train_model_df[all_features]
     y_train = train_model_df[TARGET_COL].astype(int)
-    shared_cv_splits = _build_shared_cv_splits(X_train, y_train)
-
     scale_pos_weight = float((y_train == 0).sum()) / float((y_train == 1).sum())
     print("scale_pos_weight: {0:.4f} (n_neg={1}, n_pos={2})".format(
         scale_pos_weight, int((y_train == 0).sum()), int((y_train == 1).sum())
     ))
 
-    base_model = _build_model(scale_pos_weight=scale_pos_weight)
+    # Nested CV: outer folds report honest validation metrics,
+    # inner GridSearchCV selects hyperparameters on the outer training portion only.
+    outer_splits = _build_shared_cv_splits(X_train, y_train)
+    cv_results, validation_pred_prob, validation_pred_class, best_params_per_fold = _nested_cross_validate(
+        X_train, y_train, outer_splits, scale_pos_weight
+    )
+    validation_metrics = _compute_classification_metrics(y_train, validation_pred_class, validation_pred_prob)
 
-    grid_search = GridSearchCV(
-        estimator=base_model,
+    # Final model fit on all training data with its own inner CV for hyperparameter selection.
+    print("Fitting final model on all training data...")
+    inner_cv = StratifiedKFold(n_splits=INNER_CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
+    final_gs = GridSearchCV(
+        estimator=_build_model(scale_pos_weight=scale_pos_weight),
         param_grid=XGB_PARAM_GRID,
         scoring="neg_log_loss",
-        cv=shared_cv_splits,
+        cv=inner_cv,
         n_jobs=N_JOBS,
         refit=True,
     )
-    grid_search.fit(X_train, y_train)
-    model = grid_search.best_estimator_
+    final_gs.fit(X_train, y_train)
+    model = final_gs.best_estimator_
 
     train_pred_class = model.predict(X_train)
     train_pred_prob = model.predict_proba(X_train)[:, 1]
     train_metrics = _compute_classification_metrics(y_train, train_pred_class, train_pred_prob)
-
-    tuned_model = _build_model(scale_pos_weight=scale_pos_weight)
-    tuned_model.set_params(**grid_search.best_params_)
-    cv_log_loss_scores = -cross_val_score(
-        tuned_model,
-        X_train,
-        y_train,
-        cv=shared_cv_splits,
-        scoring="neg_log_loss",
-        n_jobs=N_JOBS,
-    )
-    cv_results = pd.DataFrame(
-        {
-            "fold": list(range(1, len(cv_log_loss_scores) + 1)),
-            "log_loss": cv_log_loss_scores,
-        }
-    )
-    validation_pred_prob = cross_val_predict(
-        tuned_model,
-        X_train,
-        y_train,
-        cv=shared_cv_splits,
-        method="predict_proba",
-        n_jobs=N_JOBS,
-    )[:, 1]
-    validation_pred_class = (validation_pred_prob >= 0.5).astype(int)
-    validation_metrics = _compute_classification_metrics(y_train, validation_pred_class, validation_pred_prob)
 
     fitted_xgb = model
     feature_names = X_train.columns
@@ -285,14 +310,16 @@ def main():
     model_path = OUT_DIR / "xgboost_binary_model.joblib"
 
     with open(summary_path, "w", encoding="utf-8") as fh:
-        fh.write("Binary XGBoost fitted on training data and evaluated with cross-validation\n\n")
+        fh.write("Binary XGBoost fitted on training data and evaluated with nested cross-validation\n\n")
         fh.write("Training observations used: {0}\n".format(train_model_df.shape[0]))
-        fh.write("Hyperparameters selected by grid search cross-validation on the training data\n")
-        n_combinations = len(grid_search.cv_results_["params"])
+        fh.write("Outer CV folds: {0}\n".format(CV_FOLDS))
+        fh.write("Inner CV folds for hyperparameter selection: {0}\n".format(INNER_CV_FOLDS))
+        fh.write("Hyperparameters selected by inner GridSearchCV within each outer fold\n")
+        n_combinations = len(final_gs.cv_results_["params"])
         fh.write("Grid search combinations: {0}\n".format(n_combinations))
         fh.write("Hyperparameter search focuses on theory-linked shrinkage, split acceptance, and tree complexity parameters\n")
-        fh.write("Best CV log loss during tuning: {0:.6f}\n".format(float(-grid_search.best_score_)))
-        fh.write("Best parameters: {0}\n\n".format(grid_search.best_params_))
+        fh.write("Best CV log loss during final model tuning: {0:.6f}\n".format(float(-final_gs.best_score_)))
+        fh.write("Best parameters (final model): {0}\n\n".format(final_gs.best_params_))
         fh.write("Selected XGBoost hyperparameters\n")
         fh.write("n_estimators: {0}\n".format(fitted_xgb.n_estimators))
         fh.write("max_depth: {0}\n".format(fitted_xgb.max_depth))
@@ -375,9 +402,9 @@ def main():
 
     print("Binary XGBoost estimated on training data.")
     print("Training observations used: {0}".format(train_model_df.shape[0]))
-    print("Grid search combinations: {0}".format(len(grid_search.cv_results_["params"])))
-    print("Best CV log loss during tuning: {0:.4f}".format(float(-grid_search.best_score_)))
-    print("Best parameters: {0}".format(grid_search.best_params_))
+    print("Grid search combinations: {0}".format(len(final_gs.cv_results_["params"])))
+    print("Best CV log loss during final model tuning: {0:.4f}".format(float(-final_gs.best_score_)))
+    print("Best parameters (final model): {0}".format(final_gs.best_params_))
     print("Train accuracy: {0:.4f}".format(train_metrics["accuracy"]))
     print("Train F1: {0:.4f}".format(train_metrics["f1"]))
     print("Train ROC AUC: {0:.4f}".format(train_metrics["roc_auc"]))
