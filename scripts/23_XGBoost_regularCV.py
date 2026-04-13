@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from sklearn.calibration import calibration_curve
-from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, log_loss, roc_auc_score, roc_curve
+from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, log_loss, make_scorer, precision_score, recall_score, roc_auc_score, roc_curve
 from sklearn.model_selection import GridSearchCV, StratifiedKFold
 from xgboost import XGBClassifier
 
@@ -19,12 +19,12 @@ CV_FOLDS = 5
 RANDOM_STATE = 42
 N_JOBS = -1
 
-# 5 x 4 x 4 x 4 = 320 combinations
+# 4 x 4 x 4 x 4 = 256 combinations
 XGB_PARAM_GRID = {
-    "learning_rate": [0.01, 0.05, 0.1, 0.2, 0.3],
-    "max_depth": [3, 5, 7, 9],
-    "n_estimators": [100, 200, 300, 500],
-    "reg_lambda": [0.5, 1.0, 2.0, 5.0],
+    "n_estimators":   [100, 200, 400, 800],          # number of boosting rounds
+    "max_depth":      [2, 4, 6, 8],                  # tree depth → controls complexity
+    "learning_rate":  [0.01, 0.05, 0.1, 0.3],        # shrinkage / step size
+    "subsample":      [0.6, 0.7, 0.85, 1.0],         # row sampling per tree
 }
 
 NORMALIZED_CONTROLS = [
@@ -80,6 +80,8 @@ def _validate_columns(df, cols, label):
 def _compute_classification_metrics(actual, predicted_class, predicted_prob):
     return {
         "accuracy": float(accuracy_score(actual, predicted_class)),
+        "precision": float(precision_score(actual, predicted_class, zero_division=0)),
+        "recall": float(recall_score(actual, predicted_class, zero_division=0)),
         "f1": float(f1_score(actual, predicted_class, zero_division=0)),
         "roc_auc": float(roc_auc_score(actual, predicted_prob)),
         "log_loss": float(log_loss(actual, predicted_prob)),
@@ -123,8 +125,8 @@ def _build_model(scale_pos_weight=1.0):
         gamma=0.0,
         reg_alpha=0.0,
         reg_lambda=1.0,
-        subsample=0.8,
-        colsample_bytree=0.8,
+        subsample=1.0,
+        colsample_bytree=1.0,
         objective="binary:logistic",
         eval_metric="logloss",
         enable_categorical=True,
@@ -198,6 +200,16 @@ def _build_shared_cv_splits(X, y):
     return list(splitter.split(X, y))
 
 
+def _make_weighted_log_loss_scorer(scale_pos_weight):
+    """Weighted log loss scorer that mirrors XGBoost's scale_pos_weight treatment.
+    Positive class instances are weighted by scale_pos_weight so the CV selection
+    criterion is aligned with the training objective."""
+    def _weighted_log_loss(y_true, y_prob):
+        weights = np.where(np.asarray(y_true) == 1, scale_pos_weight, 1.0)
+        return log_loss(y_true, y_prob, sample_weight=weights)
+    return make_scorer(_weighted_log_loss, needs_proba=True, greater_is_better=False)
+
+
 def _grid_search_and_cross_validate(X, y, cv_splits, scale_pos_weight):
     """Select hyperparameters via GridSearchCV on all training data, then produce
     per-fold OOF predictions using those best params.  No inner CV loop is used;
@@ -206,10 +218,11 @@ def _grid_search_and_cross_validate(X, y, cv_splits, scale_pos_weight):
 
     # Step 1: GridSearchCV across the outer folds to pick best hyperparameters.
     outer_cv = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
+    scorer = _make_weighted_log_loss_scorer(scale_pos_weight)
     gs = GridSearchCV(
         estimator=_build_model(scale_pos_weight=scale_pos_weight),
         param_grid=XGB_PARAM_GRID,
-        scoring="neg_log_loss",
+        scoring=scorer,
         cv=outer_cv,
         n_jobs=N_JOBS,
         refit=True,
@@ -311,7 +324,7 @@ def main():
         fh.write("Hyperparameters selected by GridSearchCV (no inner CV loop)\n")
         n_combinations = len(gs.cv_results_["params"])
         fh.write("Grid search combinations: {0}\n".format(n_combinations))
-        fh.write("Best CV log loss (GridSearchCV): {0:.6f}\n".format(float(-gs.best_score_)))
+        fh.write("Best CV weighted log loss (GridSearchCV): {0:.6f}\n".format(float(-gs.best_score_)))
         fh.write("Best parameters: {0}\n\n".format(gs.best_params_))
         fh.write("Selected XGBoost hyperparameters\n")
         fh.write("n_estimators: {0}\n".format(fitted_xgb.n_estimators))
@@ -325,6 +338,8 @@ def main():
         fh.write("colsample_bytree: {0}\n\n".format(fitted_xgb.colsample_bytree))
         fh.write("Train metrics\n")
         fh.write("Accuracy: {0:.6f}\n".format(train_metrics["accuracy"]))
+        fh.write("Precision: {0:.6f}\n".format(train_metrics["precision"]))
+        fh.write("Recall: {0:.6f}\n".format(train_metrics["recall"]))
         fh.write("F1: {0:.6f}\n".format(train_metrics["f1"]))
         fh.write("ROC AUC: {0:.6f}\n".format(train_metrics["roc_auc"]))
         fh.write("Log loss: {0:.6f}\n\n".format(train_metrics["log_loss"]))
@@ -332,6 +347,8 @@ def main():
         fh.write("Mean CV log loss: {0:.6f}\n\n".format(float(cv_results["log_loss"].mean())))
         fh.write("Validation metrics from out-of-fold predictions\n")
         fh.write("Accuracy: {0:.6f}\n".format(validation_metrics["accuracy"]))
+        fh.write("Precision: {0:.6f}\n".format(validation_metrics["precision"]))
+        fh.write("Recall: {0:.6f}\n".format(validation_metrics["recall"]))
         fh.write("F1: {0:.6f}\n".format(validation_metrics["f1"]))
         fh.write("ROC AUC: {0:.6f}\n".format(validation_metrics["roc_auc"]))
         fh.write("Log loss: {0:.6f}\n\n".format(validation_metrics["log_loss"]))
@@ -351,6 +368,8 @@ def main():
                 "sample": "train",
                 "n": train_model_df.shape[0],
                 "accuracy": train_metrics["accuracy"],
+                "precision": train_metrics["precision"],
+                "recall": train_metrics["recall"],
                 "f1": train_metrics["f1"],
                 "roc_auc": train_metrics["roc_auc"],
                 "log_loss": train_metrics["log_loss"],
@@ -359,6 +378,8 @@ def main():
                 "sample": "validation_oof",
                 "n": train_model_df.shape[0],
                 "accuracy": validation_metrics["accuracy"],
+                "precision": validation_metrics["precision"],
+                "recall": validation_metrics["recall"],
                 "f1": validation_metrics["f1"],
                 "roc_auc": validation_metrics["roc_auc"],
                 "log_loss": validation_metrics["log_loss"],
@@ -367,6 +388,8 @@ def main():
                 "sample": "cv_mean",
                 "n": train_model_df.shape[0] / CV_FOLDS,
                 "accuracy": np.nan,
+                "precision": np.nan,
+                "recall": np.nan,
                 "f1": np.nan,
                 "roc_auc": np.nan,
                 "log_loss": float(cv_results["log_loss"].mean()),
@@ -396,13 +419,17 @@ def main():
     print("Binary XGBoost estimated on training data.")
     print("Training observations used: {0}".format(train_model_df.shape[0]))
     print("Grid search combinations: {0}".format(len(gs.cv_results_["params"])))
-    print("Best CV log loss (GridSearchCV): {0:.4f}".format(float(-gs.best_score_)))
+    print("Best CV weighted log loss (GridSearchCV): {0:.4f}".format(float(-gs.best_score_)))
     print("Best parameters: {0}".format(gs.best_params_))
     print("Train accuracy: {0:.4f}".format(train_metrics["accuracy"]))
+    print("Train precision: {0:.4f}".format(train_metrics["precision"]))
+    print("Train recall: {0:.4f}".format(train_metrics["recall"]))
     print("Train F1: {0:.4f}".format(train_metrics["f1"]))
     print("Train ROC AUC: {0:.4f}".format(train_metrics["roc_auc"]))
     print("CV mean log loss: {0:.4f}".format(float(cv_results["log_loss"].mean())))
     print("Validation accuracy (OOF): {0:.4f}".format(validation_metrics["accuracy"]))
+    print("Validation precision (OOF): {0:.4f}".format(validation_metrics["precision"]))
+    print("Validation recall (OOF): {0:.4f}".format(validation_metrics["recall"]))
     print("Validation F1 (OOF): {0:.4f}".format(validation_metrics["f1"]))
     print("Validation ROC AUC (OOF): {0:.4f}".format(validation_metrics["roc_auc"]))
     print("Validation log loss (OOF): {0:.4f}".format(validation_metrics["log_loss"]))

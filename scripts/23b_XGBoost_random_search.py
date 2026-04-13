@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import randint, uniform
 from sklearn.calibration import calibration_curve
-from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, log_loss, roc_auc_score, roc_curve
+from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, log_loss, precision_score, recall_score, roc_auc_score, roc_curve
 from sklearn.model_selection import RandomizedSearchCV, StratifiedKFold, cross_val_predict, cross_val_score
 from xgboost import XGBClassifier
 
@@ -83,6 +83,8 @@ def _validate_columns(df, cols, label):
 def _compute_classification_metrics(actual, predicted_class, predicted_prob):
     return {
         "accuracy": float(accuracy_score(actual, predicted_class)),
+        "precision": float(precision_score(actual, predicted_class, zero_division=0)),
+        "recall": float(recall_score(actual, predicted_class, zero_division=0)),
         "f1": float(f1_score(actual, predicted_class, zero_division=0)),
         "roc_auc": float(roc_auc_score(actual, predicted_prob)),
         "log_loss": float(log_loss(actual, predicted_prob)),
@@ -309,6 +311,8 @@ def main():
         fh.write("colsample_bytree: {0}\n\n".format(fitted_xgb.colsample_bytree))
         fh.write("Train metrics\n")
         fh.write("Accuracy: {0:.6f}\n".format(train_metrics["accuracy"]))
+        fh.write("Precision: {0:.6f}\n".format(train_metrics["precision"]))
+        fh.write("Recall: {0:.6f}\n".format(train_metrics["recall"]))
         fh.write("F1: {0:.6f}\n".format(train_metrics["f1"]))
         fh.write("ROC AUC: {0:.6f}\n".format(train_metrics["roc_auc"]))
         fh.write("Log loss: {0:.6f}\n\n".format(train_metrics["log_loss"]))
@@ -316,6 +320,8 @@ def main():
         fh.write("Mean CV log loss: {0:.6f}\n\n".format(float(cv_results["log_loss"].mean())))
         fh.write("Validation metrics from out-of-fold predictions\n")
         fh.write("Accuracy: {0:.6f}\n".format(validation_metrics["accuracy"]))
+        fh.write("Precision: {0:.6f}\n".format(validation_metrics["precision"]))
+        fh.write("Recall: {0:.6f}\n".format(validation_metrics["recall"]))
         fh.write("F1: {0:.6f}\n".format(validation_metrics["f1"]))
         fh.write("ROC AUC: {0:.6f}\n".format(validation_metrics["roc_auc"]))
         fh.write("Log loss: {0:.6f}\n\n".format(validation_metrics["log_loss"]))
@@ -335,6 +341,8 @@ def main():
                 "sample": "train",
                 "n": train_model_df.shape[0],
                 "accuracy": train_metrics["accuracy"],
+                "precision": train_metrics["precision"],
+                "recall": train_metrics["recall"],
                 "f1": train_metrics["f1"],
                 "roc_auc": train_metrics["roc_auc"],
                 "log_loss": train_metrics["log_loss"],
@@ -343,6 +351,8 @@ def main():
                 "sample": "validation_oof",
                 "n": train_model_df.shape[0],
                 "accuracy": validation_metrics["accuracy"],
+                "precision": validation_metrics["precision"],
+                "recall": validation_metrics["recall"],
                 "f1": validation_metrics["f1"],
                 "roc_auc": validation_metrics["roc_auc"],
                 "log_loss": validation_metrics["log_loss"],
@@ -351,6 +361,8 @@ def main():
                 "sample": "cv_mean",
                 "n": train_model_df.shape[0] / CV_FOLDS,
                 "accuracy": np.nan,
+                "precision": np.nan,
+                "recall": np.nan,
                 "f1": np.nan,
                 "roc_auc": np.nan,
                 "log_loss": float(cv_results["log_loss"].mean()),
@@ -383,10 +395,14 @@ def main():
     print("Best CV log loss during tuning: {0:.4f}".format(float(-random_search.best_score_)))
     print("Best parameters: {0}".format(random_search.best_params_))
     print("Train accuracy: {0:.4f}".format(train_metrics["accuracy"]))
+    print("Train precision: {0:.4f}".format(train_metrics["precision"]))
+    print("Train recall: {0:.4f}".format(train_metrics["recall"]))
     print("Train F1: {0:.4f}".format(train_metrics["f1"]))
     print("Train ROC AUC: {0:.4f}".format(train_metrics["roc_auc"]))
     print("CV mean log loss: {0:.4f}".format(float(cv_results["log_loss"].mean())))
     print("Validation accuracy (OOF): {0:.4f}".format(validation_metrics["accuracy"]))
+    print("Validation precision (OOF): {0:.4f}".format(validation_metrics["precision"]))
+    print("Validation recall (OOF): {0:.4f}".format(validation_metrics["recall"]))
     print("Validation F1 (OOF): {0:.4f}".format(validation_metrics["f1"]))
     print("Validation ROC AUC (OOF): {0:.4f}".format(validation_metrics["roc_auc"]))
     print("Validation log loss (OOF): {0:.4f}".format(validation_metrics["log_loss"]))

@@ -6,3 +6,4 @@ pyarrow
 openpyxl
 statsmodels
 seaborn
+xgboost
