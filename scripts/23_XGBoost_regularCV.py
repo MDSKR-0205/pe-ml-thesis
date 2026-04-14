@@ -16,15 +16,16 @@ OUT_DIR = Path("outputs/xgboost_binary_regular_cv")
 TARGET_COL = "NET IRR Binary"
 SOURCE_TARGET_COL = "NET IRR (%)"
 CV_FOLDS = 5
+LAG_DEPTH = 5
 RANDOM_STATE = 42
 N_JOBS = -1
 
-# 4 x 4 x 4 x 4 = 256 combinations
 XGB_PARAM_GRID = {
-    "n_estimators":   [100, 200, 400, 800],          # number of boosting rounds
-    "max_depth":      [2, 4, 6, 8],                  # tree depth → controls complexity
-    "learning_rate":  [0.01, 0.05, 0.1, 0.3],        # shrinkage / step size
-    "subsample":      [0.6, 0.7, 0.85, 1.0],         # row sampling per tree
+    "n_estimators":       [100, 200, 300, 500],
+    "max_depth":          [2, 3, 4, 5],              
+    "learning_rate":      [0.01, 0.05, 0.1, 0.2, 0.3], 
+    "reg_lambda":         [0.5, 1.0, 2.0, 3.0],
+    "colsample_bytree":   [0.5, 0.7, 0.9, 1.0],
 }
 
 NORMALIZED_CONTROLS = [
@@ -118,15 +119,11 @@ def _set_categorical_dtypes(df):
 
 def _build_model(scale_pos_weight=1.0):
     return XGBClassifier(
-        n_estimators=200,
-        max_depth=6,
-        learning_rate=0.1,
+        # Fixed — not tuned
         min_child_weight=1,
         gamma=0.0,
         reg_alpha=0.0,
-        reg_lambda=1.0,
         subsample=1.0,
-        colsample_bytree=1.0,
         objective="binary:logistic",
         eval_metric="logloss",
         enable_categorical=True,
@@ -212,8 +209,8 @@ def _make_weighted_log_loss_scorer(scale_pos_weight):
 
 def _grid_search_and_cross_validate(X, y, cv_splits, scale_pos_weight):
     """Select hyperparameters via GridSearchCV on all training data, then produce
-    per-fold OOF predictions using those best params.  No inner CV loop is used;
-    the outer CV folds serve both for hyperparameter selection and per-fold evaluation.
+    per-fold OOF predictions using those best params.  No nested CV loop is used;
+    the CV folds serve both for hyperparameter selection and per-fold evaluation.
     Final held-out validation is reserved for the out-of-sample test set."""
 
     # Step 1: GridSearchCV across the outer folds to pick best hyperparameters.
@@ -321,16 +318,16 @@ def main():
         fh.write("Binary XGBoost fitted on training data with GridSearchCV and single-level CV\n\n")
         fh.write("Training observations used: {0}\n".format(train_model_df.shape[0]))
         fh.write("CV folds: {0}\n".format(CV_FOLDS))
-        fh.write("Hyperparameters selected by GridSearchCV (no inner CV loop)\n")
+        fh.write("GridSearchCV over n_estimators, max_depth, learning_rate, colsample_bytree (single-level, not nested)\n")
         n_combinations = len(gs.cv_results_["params"])
         fh.write("Grid search combinations: {0}\n".format(n_combinations))
         fh.write("Best CV weighted log loss (GridSearchCV): {0:.6f}\n".format(float(-gs.best_score_)))
         fh.write("Best parameters: {0}\n\n".format(gs.best_params_))
         fh.write("Selected XGBoost hyperparameters\n")
         fh.write("n_estimators: {0}\n".format(fitted_xgb.n_estimators))
+        fh.write("min_child_weight: {0}\n".format(fitted_xgb.min_child_weight))
         fh.write("max_depth: {0}\n".format(fitted_xgb.max_depth))
         fh.write("learning_rate: {0}\n".format(fitted_xgb.learning_rate))
-        fh.write("min_child_weight: {0}\n".format(fitted_xgb.min_child_weight))
         fh.write("gamma: {0}\n".format(fitted_xgb.gamma))
         fh.write("reg_alpha: {0}\n".format(fitted_xgb.reg_alpha))
         fh.write("reg_lambda: {0}\n".format(fitted_xgb.reg_lambda))

@@ -23,12 +23,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 TEST_PATH = PROJECT_ROOT / "outputs" / "train_test" / "test.parquet"
 
 LOGIT_SCRIPT = PROJECT_ROOT / "scripts" / "21_logit_model_b.py"
-LASSO_SCRIPT = PROJECT_ROOT / "scripts" / "22_Lasso_model_b.py"
-XGBOOST_SCRIPT = PROJECT_ROOT / "scripts" / "23_XGBoost.py"
+LASSO_SCRIPT = PROJECT_ROOT / "scripts" / "22_lasso_regularCV.py"
+XGBOOST_SCRIPT = PROJECT_ROOT / "scripts" / "23_XGBoost_regularCV.py"
 
-LOGIT_MODEL_PATH = PROJECT_ROOT / "outputs" / "ols_binary_baseline" / "logit_binary_model.joblib"
-LASSO_MODEL_PATH = PROJECT_ROOT / "outputs" / "lasso_binary" / "lasso_binary_model.joblib"
-XGBOOST_MODEL_PATH = PROJECT_ROOT / "outputs" / "xgboost_binary" / "xgboost_binary_model.joblib"
+LOGIT_MODEL_PATH = PROJECT_ROOT / "outputs" / "logit_binary_baseline" / "logit_binary_model.joblib"
+LASSO_MODEL_PATH = PROJECT_ROOT / "outputs" / "lasso_binary_regularCV" / "lasso_regularCV_model.joblib"
+XGBOOST_MODEL_PATH = PROJECT_ROOT / "outputs" / "xgboost_binary_regular_cv" / "xgboost_binary_model.joblib"
 
 OUT_DIR = PROJECT_ROOT / "outputs" / "test_validation"
 SUMMARY_PATH = OUT_DIR / "test_validation_summary.csv"
@@ -191,8 +191,10 @@ def main():
     print("Holdout test validation complete.")
     for row in results:
         print(
-            "{0}: n={1}, ROC AUC={2:.4f}, log loss={3:.4f}, accuracy={4:.4f}, F1={5:.4f}".format(
-                row["model"], row["n_test"], row["roc_auc"], row["log_loss"], row["accuracy"], row["f1"]
+            "{0}: n={1}, ROC AUC={2:.4f}, log loss={3:.4f}, accuracy={4:.4f}, "
+            "precision={5:.4f}, recall={6:.4f}, F1={7:.4f}".format(
+                row["model"], row["n_test"], row["roc_auc"], row["log_loss"],
+                row["accuracy"], row["precision"], row["recall"], row["f1"]
             )
         )
     print("Saved summary to: {0}".format(SUMMARY_PATH))

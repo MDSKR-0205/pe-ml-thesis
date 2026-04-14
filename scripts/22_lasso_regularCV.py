@@ -171,7 +171,7 @@ def _cross_validate(model_df, numeric_features, feature_cols, chosen_c, cv_split
         X_fold_val = fold_val[feature_cols]
         y_fold_val = fold_val[TARGET_COL].astype(int)
 
-        # Fixed C — no inner CV, single level only.
+        # Fixed C — single level only, no nested CV.
         fold_model = Pipeline(steps=[
             ("preprocessor", _build_preprocessor(numeric_features)),
             ("model", LogisticRegression(
@@ -467,7 +467,7 @@ def main():
     print("Validation F1 (OOF): {0:.4f}".format(validation_metrics["f1"]))
     print("Validation ROC AUC (OOF): {0:.4f}".format(validation_metrics["roc_auc"]))
     print("Validation log loss (OOF): {0:.4f}".format(validation_metrics["log_loss"]))
-    print("Best inner-CV log loss: {0:.4f}".format(float(tuning_results["mean_cv_log_loss"].min())))
+    print("Best CV log loss: {0:.4f}".format(float(tuning_results["mean_cv_log_loss"].min())))
     print("Saved model to: {0}".format(model_path))
     print("Saved summary to: {0}".format(summary_path))
     print("Saved coefficients to: {0}".format(coeffs_path))
