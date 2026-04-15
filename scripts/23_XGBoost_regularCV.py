@@ -7,7 +7,7 @@ import pandas as pd
 from sklearn.calibration import calibration_curve
 from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, log_loss, make_scorer, precision_score, recall_score, roc_auc_score, roc_curve
 from sklearn.model_selection import GridSearchCV, StratifiedKFold
-from xgboost import XGBClassifier
+from xgboost import XGBClassifier, plot_tree
 
 
 TRAIN_PATH = Path("outputs/train_test/train.parquet")
@@ -192,6 +192,18 @@ def _plot_confusion_matrix_heatmap(confusion_counts, out_path, title):
     plt.close(fig)
 
 
+def _plot_decision_tree(model, out_path, num_trees=0):
+    """Plot a single tree from the fitted XGBoost ensemble and save it.
+    num_trees=0 plots the first boosting round, which is the most readable."""
+    fig, ax = plt.subplots(figsize=(24, 10))
+    plot_tree(model, num_trees=num_trees, ax=ax)
+    ax.set_title("XGBoost — Tree {0} (of {1} total boosting rounds)".format(
+        num_trees, model.n_estimators
+    ))
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+
 def _build_shared_cv_splits(X, y):
     splitter = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
     return list(splitter.split(X, y))
@@ -312,6 +324,7 @@ def main():
     roc_plot_path = OUT_DIR / "xgboost_binary_validation_roc_curve.png"
     calibration_plot_path = OUT_DIR / "xgboost_binary_validation_calibration_plot.png"
     confusion_plot_path = OUT_DIR / "xgboost_binary_validation_confusion_matrix.png"
+    tree_plot_path = OUT_DIR / "xgboost_binary_tree0.png"
     model_path = OUT_DIR / "xgboost_binary_model.joblib"
 
     with open(summary_path, "w", encoding="utf-8") as fh:
@@ -410,6 +423,7 @@ def main():
     _plot_validation_roc(y_train, validation_pred_prob, roc_plot_path, "XGBoost")
     _plot_validation_calibration(y_train, validation_pred_prob, calibration_plot_path)
     _plot_confusion_matrix_heatmap(validation_confusion, confusion_plot_path, "OOF Validation Confusion Matrix")
+    _plot_decision_tree(model, tree_plot_path, num_trees=0)
 
     joblib.dump(model, model_path)
 
@@ -439,6 +453,7 @@ def main():
     print("Saved ROC plot to: {0}".format(roc_plot_path))
     print("Saved calibration plot to: {0}".format(calibration_plot_path))
     print("Saved confusion matrix plot to: {0}".format(confusion_plot_path))
+    print("Saved decision tree plot to: {0}".format(tree_plot_path))
     print("Saved model to: {0}".format(model_path))
 
 
