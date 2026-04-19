@@ -21,7 +21,6 @@ SOURCE_TARGET_COL = "NET IRR (%)"
 TARGET_COL = "NET IRR Binary"
 BINARY_THRESHOLD = 7.7
 CLASSIFICATION_THRESHOLD = 0.5
-LAG_DEPTH = 5
 CV_FOLDS = 5
 RANDOM_STATE = 42
 
@@ -60,11 +59,12 @@ LAGGED_BASE_VARS = [
 ]
 
 
-def _lag_cols(depth):
+def _get_existing_lag_cols(df):
     cols = []
     for base in LAGGED_BASE_VARS:
-        for lag in range(1, depth + 1):
-            cols.append("{0}_lag{1}".format(base, lag))
+        matching = [col for col in df.columns if col.startswith("{0}_lag".format(base))]
+        matching = sorted(matching, key=lambda col: int(col.rsplit("lag", 1)[1]))
+        cols.extend(matching)
     return cols
 
 
@@ -75,8 +75,10 @@ def _validate_columns(df, columns):
 
 
 def _prepare_data(df):
-    lag_cols = _lag_cols(LAG_DEPTH)
-    required_cols = [SOURCE_TARGET_COL] + NORMALIZED_CONTROLS + LEVEL_CONTROLS + CATEGORICAL_CONTROLS + lag_cols
+    lag_cols = _get_existing_lag_cols(df)
+    if not lag_cols:
+        raise KeyError("No lagged macro/PE columns were found in the loaded dataset.")
+    required_cols = [SOURCE_TARGET_COL] + NORMALIZED_CONTROLS + LEVEL_CONTROLS + CATEGORICAL_CONTROLS
     _validate_columns(df, required_cols)
 
     out = df.copy()
@@ -85,6 +87,10 @@ def _prepare_data(df):
 
     for col in [SOURCE_TARGET_COL] + numeric_features:
         out[col] = pd.to_numeric(out[col], errors="coerce")
+
+    # Log-transform skewed normalized fund variables
+    for col in NORMALIZED_CONTROLS:
+        out[col] = np.log(out[col])
 
     out[TARGET_COL] = (out[SOURCE_TARGET_COL] > BINARY_THRESHOLD).astype(int)
     out = out[[SOURCE_TARGET_COL, TARGET_COL] + feature_cols].copy()
@@ -144,6 +150,13 @@ def _compute_metrics(y_true, y_pred_class, y_pred_prob):
         "roc_auc": float(roc_auc_score(y_true, y_pred_prob)),
         "log_loss": float(log_loss(y_true, y_pred_prob)),
     }
+
+
+def _balanced_weighted_log_loss(y_true, y_prob, spw):
+    """Log loss with balanced class weights (w=spw for class 1, w=1 for class 0).
+    Fixed weight used as a comparable evaluation standard across all models."""
+    weights = np.where(np.asarray(y_true) == 1, spw, 1.0)
+    return float(log_loss(y_true, y_prob, sample_weight=weights))
 
 
 def _confusion_counts(y_true, y_pred_class):
@@ -313,6 +326,7 @@ def main():
 
     X_train = train_model_df[feature_cols]
     y_train = train_model_df[TARGET_COL].astype(int)
+    spw = float((y_train == 0).sum()) / float((y_train == 1).sum())
 
     # Single set of CV splits — used for both C selection and OOF validation.
     cv_splits = list(
@@ -332,10 +346,16 @@ def main():
     train_prob = model.predict_proba(X_train)[:, 1]
     train_pred = (train_prob >= CLASSIFICATION_THRESHOLD).astype(int)
     train_metrics = _compute_metrics(y_train, train_pred, train_prob)
+    train_metrics["weighted_log_loss"] = _balanced_weighted_log_loss(y_train, train_prob, spw)
 
     # OOF validation using the same CV splits and the chosen C.
     cv_results, validation_metrics, validation_confusion, validation_predictions = _cross_validate(
         train_model_df, numeric_features, feature_cols, chosen_c, cv_splits
+    )
+    validation_metrics["weighted_log_loss"] = _balanced_weighted_log_loss(
+        validation_predictions["actual_binary"].values,
+        validation_predictions["predicted_probability_validation"].values,
+        spw,
     )
 
     feature_names = model.named_steps["preprocessor"].get_feature_names_out()
@@ -375,7 +395,7 @@ def main():
     with open(summary_path, "w", encoding="utf-8") as fh:
         fh.write("Binary L1-penalized logistic regression with regular (single-level) CV\n\n")
         fh.write("Training observations used: {0}\n".format(train_model_df.shape[0]))
-        fh.write("Lag depth used: {0}\n".format(LAG_DEPTH))
+        fh.write("Lag depth used: all available\n")
         fh.write("Binary threshold: NET IRR (%) > {0}\n".format(BINARY_THRESHOLD))
         fh.write("CV folds: {0}\n".format(CV_FOLDS))
         fh.write("Note: same {0} folds used for C selection and OOF validation (not nested)\n".format(CV_FOLDS))
@@ -396,7 +416,8 @@ def main():
         fh.write("Recall: {0:.6f}\n".format(train_metrics["recall"]))
         fh.write("F1: {0:.6f}\n".format(train_metrics["f1"]))
         fh.write("ROC AUC: {0:.6f}\n".format(train_metrics["roc_auc"]))
-        fh.write("Log loss: {0:.6f}\n\n".format(train_metrics["log_loss"]))
+        fh.write("Log loss: {0:.6f}\n".format(train_metrics["log_loss"]))
+        fh.write("Weighted log loss: {0:.6f}\n\n".format(train_metrics["weighted_log_loss"]))
         fh.write("Validation metrics from {0}-fold OOF predictions\n".format(CV_FOLDS))
         fh.write("Accuracy: {0:.6f}\n".format(validation_metrics["accuracy"]))
         fh.write("Precision: {0:.6f}\n".format(validation_metrics["precision"]))
@@ -404,6 +425,7 @@ def main():
         fh.write("F1: {0:.6f}\n".format(validation_metrics["f1"]))
         fh.write("ROC AUC: {0:.6f}\n".format(validation_metrics["roc_auc"]))
         fh.write("Log loss: {0:.6f}\n".format(validation_metrics["log_loss"]))
+        fh.write("Weighted log loss: {0:.6f}\n".format(validation_metrics["weighted_log_loss"]))
         fh.write("Mean CV accuracy: {0:.6f}\n".format(float(cv_results["accuracy"].mean())))
         fh.write("Mean CV precision: {0:.6f}\n".format(float(cv_results["precision"].mean())))
         fh.write("Mean CV recall: {0:.6f}\n".format(float(cv_results["recall"].mean())))
@@ -451,6 +473,7 @@ def main():
             "f1": float(cv_results["f1"].mean()),
             "roc_auc": float(cv_results["roc_auc"].mean()),
             "log_loss": float(cv_results["log_loss"].mean()),
+            "weighted_log_loss": np.nan,
         },
     ])
     metrics_rows.to_csv(metrics_path, index=False)
@@ -467,6 +490,7 @@ def main():
     print("Validation F1 (OOF): {0:.4f}".format(validation_metrics["f1"]))
     print("Validation ROC AUC (OOF): {0:.4f}".format(validation_metrics["roc_auc"]))
     print("Validation log loss (OOF): {0:.4f}".format(validation_metrics["log_loss"]))
+    print("Validation weighted log loss (OOF): {0:.4f}".format(validation_metrics["weighted_log_loss"]))
     print("Best CV log loss: {0:.4f}".format(float(tuning_results["mean_cv_log_loss"].min())))
     print("Saved model to: {0}".format(model_path))
     print("Saved summary to: {0}".format(summary_path))

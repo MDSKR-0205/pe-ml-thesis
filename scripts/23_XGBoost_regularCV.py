@@ -16,7 +16,6 @@ OUT_DIR = Path("outputs/xgboost_binary_regular_cv")
 TARGET_COL = "NET IRR Binary"
 SOURCE_TARGET_COL = "NET IRR (%)"
 CV_FOLDS = 5
-LAG_DEPTH = 5
 RANDOM_STATE = 42
 N_JOBS = -1
 
@@ -105,6 +104,10 @@ def _prepare_model_data(df):
     for col in [TARGET_COL] + numeric_features:
         out[col] = pd.to_numeric(out[col], errors="coerce")
 
+    # Log-transform skewed normalized fund variables
+    for col in NORMALIZED_CONTROLS:
+        out[col] = np.log(out[col])
+
     keep_cols = [TARGET_COL, SOURCE_TARGET_COL] + all_features if SOURCE_TARGET_COL in out.columns else [TARGET_COL] + all_features
     out = out[keep_cols].copy()
     out = out.dropna(subset=[TARGET_COL]).reset_index(drop=True)
@@ -131,6 +134,13 @@ def _build_model(scale_pos_weight=1.0):
         random_state=RANDOM_STATE,
         scale_pos_weight=scale_pos_weight,
     )
+
+
+def _balanced_weighted_log_loss(y_true, y_prob, spw):
+    """Log loss with balanced class weights (w=spw for class 1, w=1 for class 0).
+    Fixed weight used as a comparable evaluation standard across all models."""
+    weights = np.where(np.asarray(y_true) == 1, spw, 1.0)
+    return float(log_loss(y_true, y_prob, sample_weight=weights))
 
 
 def _confusion_counts(y_true, y_pred_class):
@@ -195,13 +205,16 @@ def _plot_confusion_matrix_heatmap(confusion_counts, out_path, title):
 def _plot_decision_tree(model, out_path, num_trees=0):
     """Plot a single tree from the fitted XGBoost ensemble and save it.
     num_trees=0 plots the first boosting round, which is the most readable."""
-    fig, ax = plt.subplots(figsize=(24, 10))
-    plot_tree(model, num_trees=num_trees, ax=ax)
-    ax.set_title("XGBoost — Tree {0} (of {1} total boosting rounds)".format(
-        num_trees, model.n_estimators
-    ))
-    fig.savefig(out_path, dpi=150, bbox_inches="tight")
-    plt.close(fig)
+    try:
+        fig, ax = plt.subplots(figsize=(24, 10))
+        plot_tree(model, num_trees=num_trees, ax=ax)
+        ax.set_title("XGBoost — Tree {0} (of {1} total boosting rounds)".format(
+            num_trees, model.n_estimators
+        ))
+        fig.savefig(out_path, dpi=150, bbox_inches="tight")
+        plt.close(fig)
+    except Exception as e:
+        print("Warning: decision tree plot skipped — {0}".format(e))
 
 
 def _build_shared_cv_splits(X, y):
@@ -295,6 +308,7 @@ def main():
         X_train, y_train, outer_splits, scale_pos_weight
     )
     validation_metrics = _compute_classification_metrics(y_train, validation_pred_class, validation_pred_prob)
+    validation_metrics["weighted_log_loss"] = _balanced_weighted_log_loss(y_train, validation_pred_prob, scale_pos_weight)
 
     # Final model is the GridSearchCV best estimator already refitted on all training data.
     model = gs.best_estimator_
@@ -302,6 +316,7 @@ def main():
     train_pred_class = model.predict(X_train)
     train_pred_prob = model.predict_proba(X_train)[:, 1]
     train_metrics = _compute_classification_metrics(y_train, train_pred_class, train_pred_prob)
+    train_metrics["weighted_log_loss"] = _balanced_weighted_log_loss(y_train, train_pred_prob, scale_pos_weight)
 
     fitted_xgb = model
     feature_names = X_train.columns
@@ -352,7 +367,8 @@ def main():
         fh.write("Recall: {0:.6f}\n".format(train_metrics["recall"]))
         fh.write("F1: {0:.6f}\n".format(train_metrics["f1"]))
         fh.write("ROC AUC: {0:.6f}\n".format(train_metrics["roc_auc"]))
-        fh.write("Log loss: {0:.6f}\n\n".format(train_metrics["log_loss"]))
+        fh.write("Log loss: {0:.6f}\n".format(train_metrics["log_loss"]))
+        fh.write("Weighted log loss: {0:.6f}\n\n".format(train_metrics["weighted_log_loss"]))
         fh.write("Cross-validation metrics on training data\n")
         fh.write("Mean CV log loss: {0:.6f}\n\n".format(float(cv_results["log_loss"].mean())))
         fh.write("Validation metrics from out-of-fold predictions\n")
@@ -361,7 +377,8 @@ def main():
         fh.write("Recall: {0:.6f}\n".format(validation_metrics["recall"]))
         fh.write("F1: {0:.6f}\n".format(validation_metrics["f1"]))
         fh.write("ROC AUC: {0:.6f}\n".format(validation_metrics["roc_auc"]))
-        fh.write("Log loss: {0:.6f}\n\n".format(validation_metrics["log_loss"]))
+        fh.write("Log loss: {0:.6f}\n".format(validation_metrics["log_loss"]))
+        fh.write("Weighted log loss: {0:.6f}\n\n".format(validation_metrics["weighted_log_loss"]))
         fh.write("Validation confusion matrix at threshold 0.5\n")
         fh.write("TN: {0}\n".format(validation_confusion["tn"]))
         fh.write("FP: {0}\n".format(validation_confusion["fp"]))
@@ -383,6 +400,7 @@ def main():
                 "f1": train_metrics["f1"],
                 "roc_auc": train_metrics["roc_auc"],
                 "log_loss": train_metrics["log_loss"],
+                "weighted_log_loss": train_metrics["weighted_log_loss"],
             },
             {
                 "sample": "validation_oof",
@@ -393,6 +411,7 @@ def main():
                 "f1": validation_metrics["f1"],
                 "roc_auc": validation_metrics["roc_auc"],
                 "log_loss": validation_metrics["log_loss"],
+                "weighted_log_loss": validation_metrics["weighted_log_loss"],
             },
             {
                 "sample": "cv_mean",
@@ -403,6 +422,7 @@ def main():
                 "f1": np.nan,
                 "roc_auc": np.nan,
                 "log_loss": float(cv_results["log_loss"].mean()),
+                "weighted_log_loss": np.nan,
             },
         ]
     ).to_csv(metrics_path, index=False)
@@ -410,8 +430,8 @@ def main():
     pred_table = pd.DataFrame(
         {
             "actual_binary": y_train.values,
-            "predicted_binary_validation": validation_pred_class,
             "predicted_probability_validation": validation_pred_prob,
+            "predicted_binary_default_threshold_validation": validation_pred_class,
         }
     )
     if SOURCE_TARGET_COL in train_model_df.columns:
@@ -444,6 +464,7 @@ def main():
     print("Validation F1 (OOF): {0:.4f}".format(validation_metrics["f1"]))
     print("Validation ROC AUC (OOF): {0:.4f}".format(validation_metrics["roc_auc"]))
     print("Validation log loss (OOF): {0:.4f}".format(validation_metrics["log_loss"]))
+    print("Validation weighted log loss (OOF): {0:.4f}".format(validation_metrics["weighted_log_loss"]))
     print("Saved summary to: {0}".format(summary_path))
     print("Saved feature importance to: {0}".format(importance_path))
     print("Saved performance metrics to: {0}".format(metrics_path))
