@@ -115,6 +115,10 @@ def _prepare_model_data(df):
     for col in [TARGET_COL] + numeric_features:
         out[col] = pd.to_numeric(out[col], errors="coerce")
 
+    # Log-transform skewed normalized fund variables
+    for col in NORMALIZED_CONTROLS:
+        out[col] = np.log(out[col])
+
     keep_cols = (
         [TARGET_COL, SOURCE_TARGET_COL] + all_features
         if SOURCE_TARGET_COL in out.columns
@@ -215,13 +219,16 @@ def _plot_confusion_matrix_heatmap(confusion_counts, out_path, title):
 
 
 def _plot_decision_tree(model, out_path, num_trees=0):
-    fig, ax = plt.subplots(figsize=(24, 10))
-    plot_tree(model, num_trees=num_trees, ax=ax)
-    ax.set_title("XGBoost — Tree {0} (of {1} total boosting rounds)".format(
-        num_trees, model.n_estimators
-    ))
-    fig.savefig(out_path, dpi=150, bbox_inches="tight")
-    plt.close(fig)
+    try:
+        fig, ax = plt.subplots(figsize=(24, 10))
+        plot_tree(model, num_trees=num_trees, ax=ax)
+        ax.set_title("XGBoost — Tree {0} (of {1} total boosting rounds)".format(
+            num_trees, model.n_estimators
+        ))
+        fig.savefig(out_path, dpi=150, bbox_inches="tight")
+        plt.close(fig)
+    except Exception as e:
+        print("Warning: decision tree plot skipped — {0}".format(e))
 
 
 def _plot_model_comparison_table(comparison_df, out_path):

@@ -88,6 +88,10 @@ def _prepare_model_data(df, lag_depth):
     for col in [SOURCE_TARGET_COL] + numeric_features:
         out[col] = pd.to_numeric(out[col], errors="coerce")
 
+    # Log-transform skewed normalized fund variables
+    for col in NORMALIZED_CONTROLS:
+        out[col] = np.log(out[col])
+
     out[TARGET_COL] = (out[SOURCE_TARGET_COL] > BINARY_THRESHOLD).astype(int)
     out = out[[SOURCE_TARGET_COL, TARGET_COL] + feature_cols].copy()
     rows_before_dropna = out.shape[0]
@@ -153,6 +157,13 @@ def _compute_metrics(y_true, y_pred_class, y_pred_prob):
         "roc_auc": float(roc_auc_score(y_true, y_pred_prob)),
         "log_loss": float(log_loss(y_true, y_pred_prob)),
     }
+
+
+def _balanced_weighted_log_loss(y_true, y_prob, spw):
+    """Log loss with balanced class weights (w=spw for class 1, w=1 for class 0).
+    Fixed weight used as a comparable evaluation standard across all models."""
+    weights = np.where(np.asarray(y_true) == 1, spw, 1.0)
+    return float(log_loss(y_true, y_prob, sample_weight=weights))
 
 
 def _confusion_counts(y_true, y_pred_class):
@@ -311,6 +322,7 @@ def main():
 
     X_train = train_model_df[feature_cols]
     y_train = train_model_df[TARGET_COL].astype(int)
+    spw = float((y_train == 0).sum()) / float((y_train == 1).sum())
 
     model = _build_pipeline(numeric_features)
     model.fit(X_train, y_train)
@@ -319,12 +331,18 @@ def main():
     train_pred = (train_prob >= CLASSIFICATION_THRESHOLD).astype(int)
 
     train_metrics = _compute_metrics(y_train, train_pred, train_prob)
+    train_metrics["weighted_log_loss"] = _balanced_weighted_log_loss(y_train, train_prob, spw)
     (
         cv_results,
         validation_metrics,
         validation_confusion,
         validation_predictions,
     ) = _cross_validate_model(train_model_df, numeric_features, feature_cols)
+    validation_metrics["weighted_log_loss"] = _balanced_weighted_log_loss(
+        validation_predictions["actual_binary"].values,
+        validation_predictions["predicted_probability_validation"].values,
+        spw,
+    )
 
     fitted_model = model.named_steps["model"]
     feature_names = model.named_steps["preprocessor"].get_feature_names_out()
@@ -372,7 +390,8 @@ def main():
         fh.write("Recall: {0:.6f}\n".format(train_metrics["recall"]))
         fh.write("F1: {0:.6f}\n".format(train_metrics["f1"]))
         fh.write("ROC AUC: {0:.6f}\n".format(train_metrics["roc_auc"]))
-        fh.write("Log loss: {0:.6f}\n\n".format(train_metrics["log_loss"]))
+        fh.write("Log loss: {0:.6f}\n".format(train_metrics["log_loss"]))
+        fh.write("Weighted log loss: {0:.6f}\n\n".format(train_metrics["weighted_log_loss"]))
         fh.write("Validation metrics from {0}-fold out-of-fold predictions on training data\n".format(CV_FOLDS))
         fh.write("Accuracy: {0:.6f}\n".format(validation_metrics["accuracy"]))
         fh.write("Precision: {0:.6f}\n".format(validation_metrics["precision"]))
@@ -380,6 +399,7 @@ def main():
         fh.write("F1: {0:.6f}\n".format(validation_metrics["f1"]))
         fh.write("ROC AUC: {0:.6f}\n".format(validation_metrics["roc_auc"]))
         fh.write("Log loss: {0:.6f}\n".format(validation_metrics["log_loss"]))
+        fh.write("Weighted log loss: {0:.6f}\n".format(validation_metrics["weighted_log_loss"]))
         fh.write("Mean CV accuracy: {0:.6f}\n".format(float(cv_results["accuracy"].mean())))
         fh.write("Mean CV precision: {0:.6f}\n".format(float(cv_results["precision"].mean())))
         fh.write("Mean CV recall: {0:.6f}\n".format(float(cv_results["recall"].mean())))
@@ -427,6 +447,7 @@ def main():
                 "f1": float(cv_results["f1"].mean()),
                 "roc_auc": float(cv_results["roc_auc"].mean()),
                 "log_loss": float(cv_results["log_loss"].mean()),
+                "weighted_log_loss": np.nan,
             },
         ]
     )
@@ -445,6 +466,7 @@ def main():
     print("Validation F1 (OOF): {0:.4f}".format(validation_metrics["f1"]))
     print("Validation ROC AUC (OOF): {0:.4f}".format(validation_metrics["roc_auc"]))
     print("Validation log loss (OOF): {0:.4f}".format(validation_metrics["log_loss"]))
+    print("Validation weighted log loss (OOF): {0:.4f}".format(validation_metrics["weighted_log_loss"]))
     print("Mean CV log loss: {0:.4f}".format(float(cv_results["log_loss"].mean())))
     print("Saved model to: {0}".format(model_path))
     print("Saved summary to: {0}".format(summary_path))

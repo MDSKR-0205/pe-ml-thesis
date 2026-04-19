@@ -32,6 +32,7 @@ XGBOOST_MODEL_PATH = PROJECT_ROOT / "outputs" / "xgboost_binary_regular_cv" / "x
 
 OUT_DIR = PROJECT_ROOT / "outputs" / "test_validation"
 SUMMARY_PATH = OUT_DIR / "test_validation_summary.csv"
+SUMMARY_TXT_PATH = OUT_DIR / "test_validation_summary.txt"
 PREDICTIONS_PATH = OUT_DIR / "test_validation_predictions.csv"
 ROC_PLOT_PATH = OUT_DIR / "test_validation_roc_curve.png"
 CALIBRATION_PLOT_PATH = OUT_DIR / "test_validation_calibration_plot.png"
@@ -182,6 +183,22 @@ def main():
     summary_df = pd.DataFrame(results)
     summary_df.to_csv(SUMMARY_PATH, index=False)
 
+    with open(SUMMARY_TXT_PATH, "w", encoding="utf-8") as fh:
+        fh.write("Holdout test validation — all models\n\n")
+        fh.write("Classification threshold: {0:.1f}\n\n".format(CLASSIFICATION_THRESHOLD))
+        for row in results:
+            fh.write("Model: {0}\n".format(row["model"]))
+            fh.write("n_test: {0}\n".format(row["n_test"]))
+            fh.write("Accuracy:  {0:.6f}\n".format(row["accuracy"]))
+            fh.write("Precision: {0:.6f}\n".format(row["precision"]))
+            fh.write("Recall:    {0:.6f}\n".format(row["recall"]))
+            fh.write("F1:        {0:.6f}\n".format(row["f1"]))
+            fh.write("ROC AUC:   {0:.6f}\n".format(row["roc_auc"]))
+            fh.write("Log loss:  {0:.6f}\n".format(row["log_loss"]))
+            fh.write("TN: {0}  FP: {1}  FN: {2}  TP: {3}\n\n".format(
+                row["tn"], row["fp"], row["fn"], row["tp"]
+            ))
+
     pd.concat(prediction_frames, ignore_index=True).to_csv(PREDICTIONS_PATH, index=False)
 
     _plot_roc_comparison(prediction_frames, ROC_PLOT_PATH)
@@ -198,6 +215,7 @@ def main():
             )
         )
     print("Saved summary to: {0}".format(SUMMARY_PATH))
+    print("Saved summary to: {0}".format(SUMMARY_TXT_PATH))
     print("Saved predictions to: {0}".format(PREDICTIONS_PATH))
     print("Saved ROC plot to: {0}".format(ROC_PLOT_PATH))
     print("Saved calibration plot to: {0}".format(CALIBRATION_PLOT_PATH))
