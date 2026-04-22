@@ -22,7 +22,7 @@ N_JOBS = -1
 XGB_PARAM_GRID = {
     "n_estimators":       [100, 200, 300, 500],
     "max_depth":          [2, 3, 4, 5],              
-    "learning_rate":      [0.01, 0.05, 0.1, 0.2, 0.3], 
+    "learning_rate":      [0.01, 0.05, 0.1, 0.3], 
     "reg_lambda":         [0.5, 1.0, 2.0, 3.0],
     "colsample_bytree":   [0.5, 0.7, 0.9, 1.0],
 }
