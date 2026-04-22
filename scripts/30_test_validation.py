@@ -40,6 +40,10 @@ CONFUSION_PLOT_PATH = OUT_DIR / "test_validation_confusion_matrices.png"
 
 CLASSIFICATION_THRESHOLD = 0.5
 
+# Base case weights derived from class_weight="balanced" in training
+FP_WEIGHT = 1.63
+FN_WEIGHT = 0.72
+
 
 def _load_module(module_path, module_name):
     spec = importlib.util.spec_from_file_location(module_name, module_path)
@@ -57,6 +61,11 @@ def _compute_metrics(y_true, y_pred_class, y_pred_prob):
         "roc_auc": float(roc_auc_score(y_true, y_pred_prob)),
         "log_loss": float(log_loss(y_true, y_pred_prob)),
     }
+
+
+def _weighted_log_loss(y_true, y_prob, fp_weight, fn_weight):
+    weights = np.where(np.asarray(y_true) == 0, fp_weight, fn_weight)
+    return float(log_loss(y_true, y_prob, sample_weight=weights))
 
 
 def _confusion_counts(y_true, y_pred_class):
@@ -166,6 +175,7 @@ def main():
         y_pred = (y_prob >= CLASSIFICATION_THRESHOLD).astype(int)
 
         metrics = _compute_metrics(y_test, y_pred, y_prob)
+        metrics["weighted_log_loss"] = _weighted_log_loss(y_test, y_prob, FP_WEIGHT, FN_WEIGHT)
         confusion = _confusion_counts(y_test, y_pred)
         results.append({"model": model_name, "n_test": len(y_test), **metrics, **confusion})
 
@@ -194,7 +204,10 @@ def main():
             fh.write("Recall:    {0:.6f}\n".format(row["recall"]))
             fh.write("F1:        {0:.6f}\n".format(row["f1"]))
             fh.write("ROC AUC:   {0:.6f}\n".format(row["roc_auc"]))
-            fh.write("Log loss:  {0:.6f}\n".format(row["log_loss"]))
+            fh.write("Log loss:          {0:.6f}\n".format(row["log_loss"]))
+            fh.write("Weighted log loss: {0:.6f}  (fp={1}, fn={2})\n".format(
+                row["weighted_log_loss"], FP_WEIGHT, FN_WEIGHT
+            ))
             fh.write("TN: {0}  FP: {1}  FN: {2}  TP: {3}\n\n".format(
                 row["tn"], row["fp"], row["fn"], row["tp"]
             ))
@@ -208,10 +221,11 @@ def main():
     print("Holdout test validation complete.")
     for row in results:
         print(
-            "{0}: n={1}, ROC AUC={2:.4f}, log loss={3:.4f}, accuracy={4:.4f}, "
-            "precision={5:.4f}, recall={6:.4f}, F1={7:.4f}".format(
+            "{0}: n={1}, ROC AUC={2:.4f}, log loss={3:.4f}, weighted log loss={4:.4f}, "
+            "accuracy={5:.4f}, precision={6:.4f}, recall={7:.4f}, F1={8:.4f}".format(
                 row["model"], row["n_test"], row["roc_auc"], row["log_loss"],
-                row["accuracy"], row["precision"], row["recall"], row["f1"]
+                row["weighted_log_loss"], row["accuracy"], row["precision"],
+                row["recall"], row["f1"]
             )
         )
     print("Saved summary to: {0}".format(SUMMARY_PATH))

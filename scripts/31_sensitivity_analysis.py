@@ -5,6 +5,7 @@ import joblib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
@@ -14,11 +15,14 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
+from sklearn.pipeline import Pipeline
+from xgboost import XGBClassifier
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-TEST_PATH = PROJECT_ROOT / "outputs" / "train_test" / "test.parquet"
+TRAIN_PATH = PROJECT_ROOT / "outputs" / "train_test" / "train.parquet"
+TEST_PATH  = PROJECT_ROOT / "outputs" / "train_test" / "test.parquet"
 
 LOGIT_SCRIPT   = PROJECT_ROOT / "scripts" / "21_logit_model_b.py"
 LASSO_SCRIPT   = PROJECT_ROOT / "scripts" / "22_lasso_regularCV.py"
@@ -30,24 +34,21 @@ XGBOOST_MODEL_PATH = PROJECT_ROOT / "outputs" / "xgboost_binary_regular_cv" / "x
 
 OUT_DIR = PROJECT_ROOT / "outputs" / "sensitivity_analysis"
 
-# Classification threshold is fixed at 0.5 — not varied.
-# Risk appetite is captured by varying the weight on actual-negative observations
-# in the log loss.  A higher FP weight penalises false-positive probability
-# estimates more heavily, reflecting an investor who wants to avoid investing in
-# underperforming funds.  FN weight (actual positives, y=1) is fixed at 1.
 CLASSIFICATION_THRESHOLD = 0.5
+RANDOM_STATE = 42
 
-FP_LOG_LOSS_WEIGHTS = [0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0]
+# Base case weights reflect class_weight="balanced" from training (derived from class imbalance).
+# Scenarios shift weight between FP (misclassified underperformers) and FN (misclassified outperformers)
+# while keeping total weight constant at 1.63 + 0.72 = 2.35.
+WEIGHT_SCENARIOS = [
+    {"label": "Aggressive",          "fp_weight": 1.25, "fn_weight": 1.10},
+    {"label": "Mildly aggressive",   "fp_weight": 1.45, "fn_weight": 0.90},
+    {"label": "Base case",           "fp_weight": 1.63, "fn_weight": 0.72},
+    {"label": "Mildly conservative", "fp_weight": 1.80, "fn_weight": 0.55},
+    {"label": "Conservative",        "fp_weight": 1.95, "fn_weight": 0.40},
+]
 
-RISK_LABELS = {
-    0.25: "Very aggressive",
-    0.5:  "Aggressive",
-    1.0:  "Neutral",
-    2.0:  "Moderately conservative",
-    3.0:  "Conservative",
-    5.0:  "Risk-averse",
-    10.0: "Very risk-averse",
-}
+METRICS = ["accuracy", "precision", "recall", "f1", "roc_auc", "log_loss"]
 
 
 def _load_module(module_path, module_name):
@@ -57,192 +58,245 @@ def _load_module(module_path, module_name):
     return module
 
 
-def _fixed_metrics(y_true, y_prob):
-    """Standard metrics at the fixed 0.5 threshold — identical across all FP weights."""
-    y_pred = (y_prob >= CLASSIFICATION_THRESHOLD).astype(int)
-    tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+def _compute_metrics(y_true, y_pred_class, y_pred_prob):
     return {
-        "accuracy":  float(accuracy_score(y_true, y_pred)),
-        "precision": float(precision_score(y_true, y_pred, zero_division=0)),
-        "recall":    float(recall_score(y_true, y_pred, zero_division=0)),
-        "f1":        float(f1_score(y_true, y_pred, zero_division=0)),
-        "roc_auc":   float(roc_auc_score(y_true, y_prob)),
-        "log_loss":  float(log_loss(y_true, y_prob)),
-        "tp": int(tp), "fp": int(fp), "fn": int(fn), "tn": int(tn),
+        "accuracy":  float(accuracy_score(y_true, y_pred_class)),
+        "precision": float(precision_score(y_true, y_pred_class, zero_division=0)),
+        "recall":    float(recall_score(y_true, y_pred_class, zero_division=0)),
+        "f1":        float(f1_score(y_true, y_pred_class, zero_division=0)),
+        "roc_auc":   float(roc_auc_score(y_true, y_pred_prob)),
+        "log_loss":  float(log_loss(y_true, y_pred_prob)),
     }
 
 
-def _weighted_log_loss(y_true, y_prob, fp_weight):
-    """Log loss with asymmetric weights.
-    Actual-negative observations (y=0) are weighted by fp_weight;
-    actual-positive observations (y=1) are weighted by 1."""
-    weights = np.where(np.asarray(y_true) == 0, fp_weight, 1.0)
+def _confusion_counts(y_true, y_pred_class):
+    tn, fp, fn, tp = confusion_matrix(y_true, y_pred_class, labels=[0, 1]).ravel()
+    return {"tn": int(tn), "fp": int(fp), "fn": int(fn), "tp": int(tp)}
+
+
+def _weighted_log_loss(y_true, y_prob, fp_weight, fn_weight):
+    weights = np.where(np.asarray(y_true) == 0, fp_weight, fn_weight)
     return float(log_loss(y_true, y_prob, sample_weight=weights))
 
 
-def _run_sensitivity(model_name, y_true, y_prob):
-    return [
-        {
-            "model":             model_name,
-            "fp_weight":         float(w),
-            "risk_label":        RISK_LABELS[w],
-            "weighted_log_loss": _weighted_log_loss(y_true, y_prob, w),
-        }
-        for w in FP_LOG_LOSS_WEIGHTS
-    ]
-
-
-def _plot_weighted_log_loss(results_df, out_dir):
-    """Weighted log loss per model across FP weights."""
-    fig, ax = plt.subplots(figsize=(10, 6))
-    for model_name in results_df["model"].unique():
-        sub = results_df[results_df["model"] == model_name].sort_values("fp_weight")
-        ax.plot(sub["fp_weight"], sub["weighted_log_loss"], marker="o", linewidth=2, label=model_name)
-    ax.axvline(1.0, color="gray", linestyle="--", linewidth=1, alpha=0.6, label="Symmetric (w = 1)")
-    ax.set_xlabel("FP Weight in Log Loss  (FN weight = 1)", fontsize=11)
-    ax.set_ylabel("Weighted Log Loss", fontsize=11)
-    ax.set_title(
-        "Sensitivity Analysis — Weighted Log Loss by Risk Appetite\n"
-        "(classification threshold fixed at {0}; models trained with fixed hyperparameters)".format(
-            CLASSIFICATION_THRESHOLD
-        ),
-        fontsize=11,
+def _run_logit(train_df, test_df, logit_module, fp_weight, fn_weight):
+    train_model_df, numeric_features, feature_cols, _ = logit_module._prepare_model_data(
+        train_df, logit_module.LAG_DEPTH
     )
-    ax.set_xscale("log")
-    ax.legend(fontsize=10)
-    ax.grid(True, alpha=0.3)
-    ax2 = ax.twiny()
-    ax2.set_xscale("log")
-    ax2.set_xlim(ax.get_xlim())
-    ax2.set_xticks(FP_LOG_LOSS_WEIGHTS)
-    ax2.set_xticklabels(
-        [RISK_LABELS[w] for w in FP_LOG_LOSS_WEIGHTS],
-        rotation=30,
-        ha="left",
-        fontsize=8,
+    test_model_df, _, _, _ = logit_module._prepare_model_data(test_df, logit_module.LAG_DEPTH)
+
+    X_train = train_model_df[feature_cols]
+    y_train = train_model_df[logit_module.TARGET_COL].astype(int)
+    X_test  = test_model_df[feature_cols]
+    y_test  = test_model_df[logit_module.TARGET_COL].astype(int)
+
+    preprocessor = logit_module._build_pipeline(numeric_features).named_steps["preprocessor"]
+    model = LogisticRegression(
+        penalty=None,
+        solver="lbfgs",
+        max_iter=5000,
+        random_state=RANDOM_STATE,
+        class_weight={0: fp_weight, 1: fn_weight},
     )
-    fig.tight_layout()
-    path = out_dir / "sensitivity_weighted_log_loss.png"
-    fig.savefig(path, dpi=300, bbox_inches="tight")
-    plt.close(fig)
-    return path
+    pipeline = Pipeline([("preprocessor", preprocessor), ("model", model)])
+    pipeline.fit(X_train, y_train)
+
+    y_prob = pipeline.predict_proba(X_test)[:, 1]
+    y_pred = (y_prob >= CLASSIFICATION_THRESHOLD).astype(int)
+    return y_test, y_pred, y_prob
 
 
-def _plot_ranking(results_df, out_dir):
-    """Model ranking (by weighted log loss) across FP weights — rank 1 = best."""
-    rows = []
-    for fp_weight in FP_LOG_LOSS_WEIGHTS:
-        sub = results_df[results_df["fp_weight"] == fp_weight].sort_values("weighted_log_loss")
-        for rank, (_, row) in enumerate(sub.iterrows(), start=1):
-            rows.append({"fp_weight": fp_weight, "model": row["model"], "rank": rank})
-    rank_df = pd.DataFrame(rows)
+def _run_lasso(train_df, test_df, lasso_module, chosen_c, fp_weight, fn_weight):
+    train_model_df, numeric_features, feature_cols, _ = lasso_module._prepare_data(train_df)
+    test_model_df,  _,               _,           _ = lasso_module._prepare_data(test_df)
 
-    fig, ax = plt.subplots(figsize=(10, 5))
-    for model_name in rank_df["model"].unique():
-        sub = rank_df[rank_df["model"] == model_name].sort_values("fp_weight")
-        ax.plot(sub["fp_weight"], sub["rank"], marker="o", linewidth=2, label=model_name)
-    ax.axvline(1.0, color="gray", linestyle="--", linewidth=1, alpha=0.6, label="Symmetric (w = 1)")
-    ax.set_xlabel("FP Weight in Log Loss  (FN weight = 1)", fontsize=11)
-    ax.set_ylabel("Rank  (1 = lowest weighted log loss)", fontsize=11)
-    ax.set_title("Model Ranking by Weighted Log Loss Across Risk Appetites", fontsize=12)
-    ax.set_xscale("log")
-    ax.set_yticks([1, 2, 3])
-    ax.invert_yaxis()
-    ax.legend(fontsize=10)
-    ax.grid(True, alpha=0.3)
-    path = out_dir / "sensitivity_model_ranking.png"
-    fig.savefig(path, dpi=300, bbox_inches="tight")
-    plt.close(fig)
-    return path
+    X_train = train_model_df[feature_cols]
+    y_train = train_model_df[lasso_module.TARGET_COL].astype(int)
+    X_test  = test_model_df[feature_cols]
+    y_test  = test_model_df[lasso_module.TARGET_COL].astype(int)
+
+    preprocessor = lasso_module._build_preprocessor(numeric_features)
+    model = LogisticRegression(
+        C=chosen_c,
+        penalty="l1",
+        solver="saga",
+        max_iter=20000,
+        random_state=RANDOM_STATE,
+        class_weight={0: fp_weight, 1: fn_weight},
+    )
+    pipeline = Pipeline([("preprocessor", preprocessor), ("model", model)])
+    pipeline.fit(X_train, y_train)
+
+    y_prob = pipeline.predict_proba(X_test)[:, 1]
+    y_pred = (y_prob >= CLASSIFICATION_THRESHOLD).astype(int)
+    return y_test, y_pred, y_prob
+
+
+def _run_xgboost(train_df, test_df, xgb_module, best_params, fp_weight, fn_weight):
+    train_model_df, _, all_features = xgb_module._prepare_model_data(train_df)
+    test_model_df,  _,               _             = xgb_module._prepare_model_data(test_df)
+
+    xgb_module._set_categorical_dtypes(train_model_df)
+    xgb_module._set_categorical_dtypes(test_model_df)
+
+    X_train = train_model_df[all_features]
+    y_train = train_model_df[xgb_module.TARGET_COL].astype(int)
+    X_test  = test_model_df[all_features]
+    y_test  = test_model_df[xgb_module.TARGET_COL].astype(int)
+
+    sample_weight = np.where(y_train == 0, fp_weight, fn_weight)
+
+    model = XGBClassifier(
+        **best_params,
+        min_child_weight=1,
+        gamma=0.0,
+        reg_alpha=0.0,
+        subsample=1.0,
+        objective="binary:logistic",
+        eval_metric="logloss",
+        enable_categorical=True,
+        tree_method="hist",
+        random_state=RANDOM_STATE,
+        scale_pos_weight=1.0,
+    )
+    model.fit(X_train, y_train, sample_weight=sample_weight)
+
+    y_prob = model.predict_proba(X_test)[:, 1]
+    y_pred = (y_prob >= CLASSIFICATION_THRESHOLD).astype(int)
+    return y_test, y_pred, y_prob
+
+
+def _plot_metrics(results_df, out_dir):
+    scenario_labels = [s["label"] for s in WEIGHT_SCENARIOS]
+    model_names = results_df["model"].unique()
+
+    for metric in METRICS:
+        fig, ax = plt.subplots(figsize=(10, 6))
+        for model_name in model_names:
+            sub = results_df[results_df["model"] == model_name]
+            sub = sub.set_index("scenario_label").reindex(scenario_labels)
+            ax.plot(scenario_labels, sub[metric].values, marker="o", linewidth=2, label=model_name)
+        base_idx = [s["label"] for s in WEIGHT_SCENARIOS].index("Base case")
+        ax.axvline(base_idx, color="gray", linestyle="--", linewidth=1, alpha=0.6, label="Base case")
+        ax.set_xlabel("Scenario (FP weight → / FN weight ←)", fontsize=11)
+        ax.set_ylabel(metric.replace("_", " ").title(), fontsize=11)
+        ax.set_title(
+            "Sensitivity Analysis — {0} by Weight Scenario\n"
+            "(hyperparameters fixed; retrained under each weight preference)".format(metric.replace("_", " ").title()),
+            fontsize=11,
+        )
+        ax.legend(fontsize=10)
+        ax.grid(True, alpha=0.3)
+        plt.xticks(rotation=15, ha="right")
+        fig.tight_layout()
+        fig.savefig(out_dir / "sensitivity_{0}.png".format(metric), dpi=300, bbox_inches="tight")
+        plt.close(fig)
 
 
 def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    test_df = pd.read_parquet(TEST_PATH)
+    train_df = pd.read_parquet(TRAIN_PATH)
+    test_df  = pd.read_parquet(TEST_PATH)
 
-    logit_module = _load_module(LOGIT_SCRIPT, "logit_model_b")
-    lasso_module = _load_module(LASSO_SCRIPT, "lasso_model_b")
+    logit_module = _load_module(LOGIT_SCRIPT,   "logit_model_b")
+    lasso_module = _load_module(LASSO_SCRIPT,   "lasso_model_b")
     xgb_module   = _load_module(XGBOOST_SCRIPT, "xgboost_model")
 
-    logit_model = joblib.load(LOGIT_MODEL_PATH)
-    lasso_model = joblib.load(LASSO_MODEL_PATH)
-    xgb_model   = joblib.load(XGBOOST_MODEL_PATH)
+    # Extract fixed hyperparameters from saved models
+    saved_lasso  = joblib.load(LASSO_MODEL_PATH)
+    chosen_c     = float(saved_lasso.named_steps["model"].C_[0])
 
-    logit_test_df, _, logit_feature_cols, _ = logit_module._prepare_model_data(test_df, logit_module.LAG_DEPTH)
-    lasso_test_df, _, lasso_feature_cols, _ = lasso_module._prepare_data(test_df)
-    xgb_test_df,   _, xgb_feature_cols     = xgb_module._prepare_model_data(test_df)
-    xgb_module._set_categorical_dtypes(xgb_test_df)
+    saved_xgb    = joblib.load(XGBOOST_MODEL_PATH)
+    best_params  = {
+        "n_estimators":    saved_xgb.n_estimators,
+        "max_depth":       saved_xgb.max_depth,
+        "learning_rate":   saved_xgb.learning_rate,
+        "reg_lambda":      saved_xgb.reg_lambda,
+        "colsample_bytree": saved_xgb.colsample_bytree,
+    }
 
-    model_specs = [
-        ("baseline_logit", logit_model, logit_test_df, logit_feature_cols, logit_module.TARGET_COL),
-        ("lasso_logit_l1", lasso_model, lasso_test_df, lasso_feature_cols, lasso_module.TARGET_COL),
-        ("xgboost",        xgb_model,   xgb_test_df,   xgb_feature_cols,   xgb_module.TARGET_COL),
-    ]
+    print("Lasso chosen C: {0:.6f}".format(chosen_c))
+    print("XGBoost best params: {0}".format(best_params))
 
-    sensitivity_rows = []
-    fixed_rows = []
+    rows = []
 
-    for model_name, model, model_test_df, feature_cols, target_col in model_specs:
-        X_test = model_test_df[feature_cols]
-        y_test = model_test_df[target_col].astype(int)
-        y_prob = model.predict_proba(X_test)[:, 1]
+    for scenario in WEIGHT_SCENARIOS:
+        label      = scenario["label"]
+        fp_weight  = scenario["fp_weight"]
+        fn_weight  = scenario["fn_weight"]
+        print("\nScenario: {0}  (fp={1}, fn={2})".format(label, fp_weight, fn_weight))
 
-        sensitivity_rows.extend(_run_sensitivity(model_name, y_test, y_prob))
-        fixed_rows.append({"model": model_name, **_fixed_metrics(y_test, y_prob)})
-        print("Done: {0}".format(model_name))
+        model_runners = [
+            ("baseline_logit", lambda fp=fp_weight, fn=fn_weight: _run_logit(train_df, test_df, logit_module, fp, fn)),
+            ("lasso_logit_l1", lambda fp=fp_weight, fn=fn_weight: _run_lasso(train_df, test_df, lasso_module, chosen_c, fp, fn)),
+            ("xgboost",        lambda fp=fp_weight, fn=fn_weight: _run_xgboost(train_df, test_df, xgb_module, best_params, fp, fn)),
+        ]
 
-    results_df = pd.DataFrame(sensitivity_rows)
-    fixed_df   = pd.DataFrame(fixed_rows)
+        for model_name, runner in model_runners:
+            y_test, y_pred, y_prob = runner()
+            metrics = _compute_metrics(y_test, y_pred, y_prob)
+            confusion = _confusion_counts(y_test, y_pred)
+            wll = _weighted_log_loss(y_test, y_prob, fp_weight, fn_weight)
+            rows.append({
+                "scenario_label": label,
+                "fp_weight":      fp_weight,
+                "fn_weight":      fn_weight,
+                "model":          model_name,
+                **metrics,
+                "weighted_log_loss": wll,
+                **confusion,
+            })
+            print("  {0}: AUC={1:.4f}  recall={2:.4f}  precision={3:.4f}  F1={4:.4f}".format(
+                model_name, metrics["roc_auc"], metrics["recall"], metrics["precision"], metrics["f1"]
+            ))
 
-    results_path = OUT_DIR / "sensitivity_weighted_log_loss.csv"
-    fixed_path   = OUT_DIR / "sensitivity_fixed_metrics.csv"
-    summary_path = OUT_DIR / "sensitivity_summary.txt"
-
+    results_df = pd.DataFrame(rows)
+    results_path = OUT_DIR / "sensitivity_results.csv"
     results_df.to_csv(results_path, index=False)
-    fixed_df.to_csv(fixed_path, index=False)
 
-    wll_plot  = _plot_weighted_log_loss(results_df, OUT_DIR)
-    rank_plot = _plot_ranking(results_df, OUT_DIR)
+    _plot_metrics(results_df, OUT_DIR)
 
+    summary_path = OUT_DIR / "sensitivity_summary.txt"
     with open(summary_path, "w", encoding="utf-8") as fh:
-        fh.write("Sensitivity Analysis: Risk Appetite via Weighted Log Loss\n\n")
-        fh.write("Classification threshold: {0} (fixed)\n".format(CLASSIFICATION_THRESHOLD))
-        fh.write("FN weight: 1 (fixed, numeraire)\n")
-        fh.write("FP weight: varies — weight on actual-negative observations (y=0) in log loss\n\n")
-        fh.write("{:<8} {}\n".format("FP wt", "Risk Appetite"))
-        fh.write("-" * 36 + "\n")
-        for w in FP_LOG_LOSS_WEIGHTS:
-            fh.write("{:<8} {}\n".format(w, RISK_LABELS[w]))
+        fh.write("Sensitivity Analysis — Weight Preference Scenarios\n\n")
+        fh.write("Models retrained under each scenario with fixed hyperparameters.\n")
+        fh.write("Lasso C: {0:.6f}\n".format(chosen_c))
+        fh.write("XGBoost params: {0}\n".format(best_params))
+        fh.write("Classification threshold: {0} (fixed)\n\n".format(CLASSIFICATION_THRESHOLD))
+        fh.write("{:<22} {:>9} {:>9}\n".format("Scenario", "fp_weight", "fn_weight"))
+        fh.write("-" * 42 + "\n")
+        for s in WEIGHT_SCENARIOS:
+            fh.write("{:<22} {:>9.2f} {:>9.2f}\n".format(s["label"], s["fp_weight"], s["fn_weight"]))
         fh.write("\n")
 
-        fh.write("Fixed classification metrics at threshold {0}\n".format(CLASSIFICATION_THRESHOLD))
-        fh.write("-" * 60 + "\n")
-        fh.write(fixed_df.to_string(index=False))
-        fh.write("\n\n")
+        for scenario in WEIGHT_SCENARIOS:
+            label = scenario["label"]
+            fh.write("Scenario: {0}  (fp={1}, fn={2})\n".format(
+                label, scenario["fp_weight"], scenario["fn_weight"]
+            ))
+            fh.write("-" * 60 + "\n")
+            sub = results_df[results_df["scenario_label"] == label]
+            for _, row in sub.iterrows():
+                fh.write("  Model: {0}\n".format(row["model"]))
+                fh.write("    Accuracy:           {0:.6f}\n".format(row["accuracy"]))
+                fh.write("    Precision:          {0:.6f}\n".format(row["precision"]))
+                fh.write("    Recall:             {0:.6f}\n".format(row["recall"]))
+                fh.write("    F1:                 {0:.6f}\n".format(row["f1"]))
+                fh.write("    ROC AUC:            {0:.6f}\n".format(row["roc_auc"]))
+                fh.write("    Log loss:           {0:.6f}\n".format(row["log_loss"]))
+                fh.write("    Weighted log loss:  {0:.6f}\n".format(row["weighted_log_loss"]))
+                fh.write("    TN={0}  FP={1}  FN={2}  TP={3}\n\n".format(
+                    row["tn"], row["fp"], row["fn"], row["tp"]
+                ))
 
-        fh.write("Weighted log loss by FP weight\n")
-        fh.write("-" * 60 + "\n")
-        pivot = results_df.pivot(index="fp_weight", columns="model", values="weighted_log_loss")
-        fh.write(pivot.to_string())
-        fh.write("\n\n")
+        fh.write("\nNote: Holdout test set used for all evaluation.\n")
+        fh.write("Hyperparameters held fixed — only class weights vary across scenarios.\n")
 
-        fh.write("Model ranking by weighted log loss (1 = best)\n")
-        fh.write("-" * 60 + "\n")
-        for w in FP_LOG_LOSS_WEIGHTS:
-            sub = results_df[results_df["fp_weight"] == w].sort_values("weighted_log_loss")
-            fh.write("FP weight = {0}  ({1})\n".format(w, RISK_LABELS[w]))
-            for rank, (_, row) in enumerate(sub.iterrows(), start=1):
-                fh.write("  {0}. {1}  ({2:.6f})\n".format(rank, row["model"], row["weighted_log_loss"]))
-        fh.write("\nNote: Holdout test set. Models trained with fixed hyperparameters.\n")
-
-    print("Sensitivity analysis complete.")
-    print("FP log loss weights: {0}".format(FP_LOG_LOSS_WEIGHTS))
-    print("Saved weighted log loss to: {0}".format(results_path))
-    print("Saved fixed metrics to:     {0}".format(fixed_path))
-    print("Saved summary to:           {0}".format(summary_path))
-    print("Saved WLL plot to:          {0}".format(wll_plot))
-    print("Saved ranking plot to:      {0}".format(rank_plot))
+    print("\nSensitivity analysis complete.")
+    print("Saved results to:  {0}".format(results_path))
+    print("Saved summary to:  {0}".format(summary_path))
+    print("Saved plots to:    {0}".format(OUT_DIR))
 
 
 if __name__ == "__main__":
