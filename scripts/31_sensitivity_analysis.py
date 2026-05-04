@@ -41,11 +41,11 @@ RANDOM_STATE = 42
 # Scenarios shift weight between FP (misclassified underperformers) and FN (misclassified outperformers)
 # while keeping total weight constant at 1.63 + 0.72 = 2.35.
 WEIGHT_SCENARIOS = [
-    {"label": "Aggressive",          "fp_weight": 1.44, "fn_weight": 0.91},
-    {"label": "Mildly aggressive",   "fp_weight": 1.54, "fn_weight": 0.81},
+    {"label": "++FN",          "fp_weight": 1.44, "fn_weight": 0.91},
+    {"label": "+FN",   "fp_weight": 1.54, "fn_weight": 0.81},
     {"label": "Base case",           "fp_weight": 1.63, "fn_weight": 0.72},
-    {"label": "Mildly conservative", "fp_weight": 1.71, "fn_weight": 0.64},
-    {"label": "Conservative",        "fp_weight": 1.79, "fn_weight": 0.56},
+    {"label": "+FP", "fp_weight": 1.71, "fn_weight": 0.64},
+    {"label": "++FP",        "fp_weight": 1.79, "fn_weight": 0.56},
 ]
 
 METRICS = ["accuracy", "precision", "recall", "f1", "roc_auc", "log_loss"]
