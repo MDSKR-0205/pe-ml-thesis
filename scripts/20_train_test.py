@@ -1,3 +1,25 @@
+"""
+20_train_test.py
+
+Creates the train and test datasets used in the empirical analysis from the
+processed modeling dataset. The script filters the sample to vintage years
+from 1993 onward, drops observations with missing target values, creates a
+binary Net IRR target using the threshold NET IRR (%) > 7.7, performs an
+80/20 stratified train/test split based on that binary target, and exports
+split metadata and descriptive target statistics.
+
+This script creates:
+
+    outputs/train_test/train.parquet
+    outputs/train_test/test.parquet
+    outputs/train_test/train_test_metadata.txt
+    outputs/train_test/target_descriptive_stats.csv
+
+Run from terminal:
+
+    python -m scripts.20_train_test
+"""
+
 from pathlib import Path
 
 import pandas as pd

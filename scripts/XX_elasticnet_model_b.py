@@ -1,3 +1,19 @@
+"""
+XX_elasticnet_model_b.py
+
+Estimates an elastic net binary logistic regression model on the training
+sample to assess whether an L1- or L2-oriented penalty structure is more
+appropriate for the classification setting. This penalty-selection process is
+described in section 5.2.2 of the thesis. The script tunes both the
+regularization strength and the `l1_ratio`, compares penalty mixes through
+cross-validation, and was used to determine that the L1 penalty was the
+preferred choice for the final model specification.
+
+Run from terminal:
+
+    python -m scripts.XX_elasticnet_model_b
+"""
+
 from pathlib import Path
 import warnings
 

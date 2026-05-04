@@ -1,5 +1,5 @@
 """
-14_lag_tests.py
+15_lag_tests.py
 
 Select the common lag depth for the OLS benchmark model used in the thesis.
 
@@ -28,7 +28,7 @@ Outputs (saved in `outputs/lag_tests_bic/`):
 
 Run from terminal:
 
-    python -m scripts.14_lag_tests
+    python -m scripts.15_lag_tests
 """
 
 from pathlib import Path

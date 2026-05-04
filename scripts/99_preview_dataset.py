@@ -1,3 +1,20 @@
+"""
+99_preview_dataset.py
+
+Previews the processed Parquet modeling dataset by printing its shape,
+column names, data types, missing-value counts, and the first few rows.
+This is a lightweight inspection script for checking that the dataset looks
+as expected after the build and transformation steps.
+
+This script reads:
+
+    data/processed/modeling_dataset.parquet
+
+Run from terminal:
+
+    python -m scripts.99_preview_dataset
+"""
+
 from pathlib import Path
 import pandas as pd
 

@@ -1,8 +1,7 @@
 """
-12_eda_pe_market_hist.py
+13_eda_pe_market_hist.py
 
-Creates time-series plots for private equity market variables directly from the
-raw PE market Excel file.
+Creates the raw and log-difference time-series plots for private equity market variables used in Appendix A.2 of the thesis.
 
 The script:
 • Loads the raw PE market dataset
@@ -26,7 +25,7 @@ Outputs:
 
 Run from terminal:
 
-    python -m scripts.12_eda_pe_market_hist
+    python -m scripts.13_eda_pe_market_hist
 """
 from __future__ import annotations
 
@@ -249,7 +248,7 @@ def main() -> None:
         print("\nDone.")
 
     except Exception as e:
-        print("12_eda_pe_market_hist failed:")
+        print("13_eda_pe_market_hist failed:")
         print(e)
         raise
 

@@ -1,8 +1,7 @@
 """
-13_macro_timeseries_plots.py
+14_macro_timeseries_plots.py
 
-Creates time-series plots for selected macroeconomic variables using the final
-modeling dataset.
+Creates the time-series plots for macroeconomic variables used in Appendix A.3 of the thesis.
 
 The script:
 • Loads the final modeling dataset
@@ -22,7 +21,7 @@ Outputs:
 
 Run from terminal:
 
-    python -m scripts.13_macro_timeseries_plots
+    python -m scripts.14_macro_timeseries_plots
 """
 
 from __future__ import annotations

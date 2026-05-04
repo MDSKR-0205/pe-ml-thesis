@@ -18,7 +18,7 @@ Output:
 
 Run from terminal:
 
-    python -m scripts.03_generate_data_overview
+    python -m scripts.11_generate_data_overview
 """
 
 from pathlib import Path
@@ -37,9 +37,10 @@ TARGET_COL = "NET IRR (%)"
 SERIES_COL = "FUND SERIES_NORMALIZED"
 OVERALL_COL = "FUND OVERALL_NORMALIZED"
 STRATEGY_COL = "STRATEGY"
-INDUSTRY_COL = "CORE INDUSTRIES"
+PRIMARY_INDUSTRY_COL = "Primary industry"
+SECONDARY_INDUSTRY_COL = "Secondary industry"
 GEO_FOCUS_COL = "GEOGRAPHIC FOCUS"
-REGION_COL = "REGION"
+COUNTRY_COL = "COUNTRY"
 
 FUND_SIZE_COL = "FUND SIZE_NORMALIZED"
 AUM_COL = "FUND MANAGER TOTAL AUM_NORMALIZED"
@@ -112,17 +113,27 @@ def _build_categorical_table(df: pd.DataFrame) -> pd.DataFrame:
                 {
                     "Variable": "Strategy",
                     "Categories": int(df[STRATEGY_COL].dropna().nunique()),
-                    "Description": "Description placeholder",
+                    "Description": "Buyout, Growth, and Venture.",
                     "Data source": "Preqin",
                 }
             )
 
-        if INDUSTRY_COL in df.columns:
+        if PRIMARY_INDUSTRY_COL in df.columns:
             rows.append(
                 {
-                    "Variable": "Preferred Industry",
-                    "Categories": _count_multilabel_categories(df[INDUSTRY_COL]),
-                    "Description": "Description placeholder",
+                    "Variable": "Primary Industry",
+                    "Categories": int(df[PRIMARY_INDUSTRY_COL].dropna().nunique()),
+                    "Description": "Primary industry classification reported by Preqin.",
+                    "Data source": "Preqin",
+                }
+            )
+
+        if SECONDARY_INDUSTRY_COL in df.columns:
+            rows.append(
+                {
+                    "Variable": "Secondary Industry",
+                    "Categories": int(df[SECONDARY_INDUSTRY_COL].dropna().nunique()),
+                    "Description": "Secondary industry classification reported by Preqin, including None where no secondary industry is listed.",
                     "Data source": "Preqin",
                 }
             )
@@ -132,17 +143,17 @@ def _build_categorical_table(df: pd.DataFrame) -> pd.DataFrame:
                 {
                     "Variable": "Geographic Focus",
                     "Categories": int(df[GEO_FOCUS_COL].dropna().nunique()),
-                    "Description": "Description placeholder",
+                    "Description": "Fund geographic focus categories reported by Preqin.",
                     "Data source": "Preqin",
                 }
             )
 
-        if REGION_COL in df.columns:
+        if COUNTRY_COL in df.columns:
             rows.append(
                 {
-                    "Variable": "Region",
-                    "Categories": int(df[REGION_COL].dropna().nunique()),
-                    "Description": "Description placeholder",
+                    "Variable": "Country (Manager domicile)",
+                    "Categories": int(df[COUNTRY_COL].dropna().nunique()),
+                    "Description": "Manager domicile country reported by Preqin.",
                     "Data source": "Preqin",
                 }
             )
