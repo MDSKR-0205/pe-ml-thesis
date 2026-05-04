@@ -1,24 +1,24 @@
 """
-11_eda_desc.py
+12_eda_desc.py
 
-Exploratory diagnostics for key fund-level size variables.
+Creates the histogram diagnostics for selected fund-level variables used in Appendix A.1 of the thesis.
 
 The script:
 • Loads the final modeling dataset
 • Restricts the sample to Vintage Year >= 1993
-• Produces histograms for raw and log(1+x) transformations of selected variables
-• Computes skewness diagnostics to assess whether log transformations are appropriate
+• Produces histograms for raw and ln-transformations of selected variables
+• Computes skewness diagnostics to assess whether ln-transformations are appropriate
 
 Outputs:
 
     outputs/eda/histograms/fund_level/
         ├─ *_raw_hist.png
-        ├─ *_log1p_hist.png
+        ├─ *_log_hist.png
         └─ fund_level_log_diagnostics.csv
 
 Run from terminal:
 
-    python -m scripts.11_eda_desc
+    python -m scripts.12_eda_desc
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ OUT_DIR = Path("outputs/eda/histograms/fund_level")
 
 MIN_VINTAGE = 1993
 
-# Fund-level size variables you want to diagnose for logging
+# Fund-level size variables you want for ln-transformation
 VARS = [
     "FUND SIZE (USD MN)",
     "FUND MANAGER TOTAL AUM (USD MN)",
@@ -102,13 +102,13 @@ def main() -> None:
         results = []
         n_total = int(df.shape[0])
 
-        for v in VARS:  # <-- include Fund Number (Overall/Series) in SIZE_VARS
+        for v in VARS:  
             if v not in df.columns:
                 print(f"Skip: '{v}' not found in dataset.")
                 continue
 
             s_raw = pd.to_numeric(df[v], errors="coerce")
-            # Safety: counts/sizes should be >=0; clip just in case to avoid log issues
+            # Safety: counts/sizes should be >=0; clip just in case to avoid ln issues
             s_log = np.log(s_raw.clip(lower=1e-9))
 
             n_missing = int(s_raw.isna().sum())
@@ -137,8 +137,8 @@ def main() -> None:
 
             _plot_hist(
                 s_log,
-                title=f"log({v}) | skew={log_skew:.2f}",
-                xlabel=f"log({v})",
+                title=f"ln({v}) | skew={log_skew:.2f}",
+                xlabel=f"ln({v})",
                 out_path=log_path,
             )
 
@@ -164,7 +164,7 @@ def main() -> None:
         print(f"Saved figures to: {OUT_DIR}")
 
     except Exception as e:
-        print("11_eda_desc failed:")
+        print("12_eda_desc failed:")
         print(e)
         raise
 

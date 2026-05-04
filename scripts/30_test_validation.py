@@ -1,3 +1,18 @@
+"""
+30_test_validation.py
+
+Evaluates the trained binary classification models on the held-out test set.
+The script loads the saved baseline logit, L1-penalized logit, and XGBoost
+models, applies each model's preprocessing logic to the test data, computes
+out-of-sample classification metrics and confusion matrices, and exports a
+comparative summary together with ROC, calibration, and confusion-matrix
+plots.
+
+Run from terminal:
+
+    python -m scripts.30_test_validation
+"""
+
 from pathlib import Path
 import importlib.util
 

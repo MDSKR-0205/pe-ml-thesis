@@ -1,3 +1,23 @@
+"""
+10_eda_target.py
+
+Explores the thesis target variable `NET IRR (%)` using the processed
+modeling dataset. The script filters the sample to vintage years from 1993
+onward, produces summary statistics by strategy, and saves scatter plots of
+Net IRR by vintage year and strategy in both raw and winsorized form.
+The output is used in thesis section 4.2.1.
+
+This script creates:
+
+    outputs/eda/tables/irr_by_strategy_summary_1993_onward.csv
+    outputs/eda/figures/scatter_plot_raw_1993_onward.png
+    outputs/eda/figures/scatter_plot_wind_1993_onward.png
+
+Run from terminal:
+
+    python -m scripts.10_eda_target
+"""
+
 from __future__ import annotations
 
 from pathlib import Path

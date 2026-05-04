@@ -1,3 +1,18 @@
+"""
+21_logit_model_b.py
+
+Estimates the baseline binary logistic regression model described in section
+5.2.1 of the thesis on the training sample. The script applies the thesis
+binary target definition, uses lag depth 1, fits an untuned logistic
+regression with standardized numeric features and one-hot encoded categorical
+controls, and exports model coefficients, cross-validation results,
+validation diagnostics, and the fitted model object.
+
+Run from terminal:
+
+    python -m scripts.21_logit_model_b
+"""
+
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -131,7 +146,7 @@ def _build_pipeline(numeric_features):
         ]
     )
 
-    # Unregularized by design to serve as the overfit-prone baseline against which the L1 model is compared.
+    
     model = LogisticRegression(
         penalty=None,
         solver="lbfgs",

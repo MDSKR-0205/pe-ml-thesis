@@ -1,3 +1,20 @@
+"""
+22_lasso_regularCV.py
+
+Estimates the L1-penalized binary logistic regression model described in
+section 5.2.2 of the thesis on the training sample using regular,
+single-level cross-validation for hyperparameter selection. The script
+applies the thesis binary target definition, uses all available lagged
+macroeconomic and private equity market variables, selects the
+regularization strength through cross-validation, and exports tuning
+results, retained coefficients, validation diagnostics, and the fitted
+model object.
+
+Run from terminal:
+
+    python -m scripts.22_lasso_regularCV
+"""
+
 from pathlib import Path
 import warnings
 

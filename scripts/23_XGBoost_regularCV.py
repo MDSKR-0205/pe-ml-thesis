@@ -1,3 +1,19 @@
+"""
+23_XGBoost_regularCV.py
+
+Estimates the binary XGBoost model on the training sample using regular,
+single-level cross-validation for hyperparameter selection. The script uses
+the thesis binary target, includes fund-level controls together with all
+available lagged macroeconomic and private equity market variables, tunes the
+XGBoost hyperparameters through GridSearchCV, and exports feature importance,
+cross-validation results, validation diagnostics, and the fitted model
+object.
+
+Run from terminal:
+
+    python -m scripts.23_XGBoost_regularCV
+"""
+
 from pathlib import Path
 
 import joblib

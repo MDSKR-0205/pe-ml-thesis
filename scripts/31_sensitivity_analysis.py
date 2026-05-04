@@ -1,3 +1,18 @@
+"""
+31_sensitivity_analysis.py
+
+Runs a sensitivity analysis for the binary classification models under
+alternative false-positive and false-negative weight preferences. The script
+retrains the baseline logit, L1-penalized logit, and XGBoost models using the
+same fixed hyperparameters as the main analysis, varies the class weights
+across predefined scenarios, evaluates each retrained model on the held-out
+test set, and exports comparative metrics and sensitivity plots.
+
+Run from terminal:
+
+    python -m scripts.31_sensitivity_analysis
+"""
+
 from pathlib import Path
 import importlib.util
 
