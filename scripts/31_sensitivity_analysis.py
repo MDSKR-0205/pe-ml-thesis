@@ -56,11 +56,11 @@ RANDOM_STATE = 42
 # Scenarios shift weight between FP (misclassified underperformers) and FN (misclassified outperformers)
 # while keeping total weight constant at 1.63 + 0.72 = 2.35.
 WEIGHT_SCENARIOS = [
-    {"label": "++FN",          "fp_weight": 1.44, "fn_weight": 0.91},
-    {"label": "+FN",   "fp_weight": 1.54, "fn_weight": 0.81},
-    {"label": "Base case",           "fp_weight": 1.63, "fn_weight": 0.72},
-    {"label": "+FP", "fp_weight": 1.71, "fn_weight": 0.64},
-    {"label": "++FP",        "fp_weight": 1.79, "fn_weight": 0.56},
+    {"label": "++FN",      "fp_weight": 1.53, "fn_weight": 0.82},
+    {"label": "+FN",       "fp_weight": 1.58, "fn_weight": 0.77},
+    {"label": "Base case", "fp_weight": 1.63, "fn_weight": 0.72},
+    {"label": "+FP",       "fp_weight": 1.68, "fn_weight": 0.67},
+    {"label": "++FP",      "fp_weight": 1.73, "fn_weight": 0.62},
 ]
 
 METRICS = ["accuracy", "precision", "recall", "f1", "roc_auc", "log_loss"]
@@ -106,15 +106,15 @@ def _run_logit(train_df, test_df, logit_module, fp_weight, fn_weight):
     y_test  = test_model_df[logit_module.TARGET_COL].astype(int)
 
     preprocessor = logit_module._build_pipeline(numeric_features).named_steps["preprocessor"]
+    sample_weight = np.where(y_train == 0, fp_weight, fn_weight).astype(float)
     model = LogisticRegression(
         penalty=None,
         solver="lbfgs",
         max_iter=5000,
         random_state=RANDOM_STATE,
-        class_weight={0: fp_weight, 1: fn_weight},
     )
     pipeline = Pipeline([("preprocessor", preprocessor), ("model", model)])
-    pipeline.fit(X_train, y_train)
+    pipeline.fit(X_train, y_train, model__sample_weight=sample_weight)
 
     y_prob = pipeline.predict_proba(X_test)[:, 1]
     y_pred = (y_prob >= CLASSIFICATION_THRESHOLD).astype(int)
@@ -131,16 +131,16 @@ def _run_lasso(train_df, test_df, lasso_module, chosen_c, fp_weight, fn_weight):
     y_test  = test_model_df[lasso_module.TARGET_COL].astype(int)
 
     preprocessor = lasso_module._build_preprocessor(numeric_features)
+    sample_weight = np.where(y_train == 0, fp_weight, fn_weight).astype(float)
     model = LogisticRegression(
         C=chosen_c,
         penalty="l1",
         solver="saga",
         max_iter=20000,
         random_state=RANDOM_STATE,
-        class_weight={0: fp_weight, 1: fn_weight},
     )
     pipeline = Pipeline([("preprocessor", preprocessor), ("model", model)])
-    pipeline.fit(X_train, y_train)
+    pipeline.fit(X_train, y_train, model__sample_weight=sample_weight)
 
     y_prob = pipeline.predict_proba(X_test)[:, 1]
     y_pred = (y_prob >= CLASSIFICATION_THRESHOLD).astype(int)
@@ -159,8 +159,7 @@ def _run_xgboost(train_df, test_df, xgb_module, best_params, fp_weight, fn_weigh
     X_test  = test_model_df[all_features]
     y_test  = test_model_df[xgb_module.TARGET_COL].astype(int)
 
-    sample_weight = np.where(y_train == 0, fp_weight, fn_weight)
-
+    sample_weight = np.where(y_train == 0, fp_weight, fn_weight).astype(float)
     model = XGBClassifier(
         **best_params,
         min_child_weight=1,
@@ -172,7 +171,6 @@ def _run_xgboost(train_df, test_df, xgb_module, best_params, fp_weight, fn_weigh
         enable_categorical=True,
         tree_method="hist",
         random_state=RANDOM_STATE,
-        scale_pos_weight=1.0,
     )
     model.fit(X_train, y_train, sample_weight=sample_weight)
 

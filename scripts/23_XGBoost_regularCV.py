@@ -136,7 +136,7 @@ def _set_categorical_dtypes(df):
         df[col] = df[col].astype("category")
 
 
-def _build_model(scale_pos_weight=1.0):
+def _build_model():
     return XGBClassifier(
         # Fixed — not tuned
         min_child_weight=1,
@@ -148,14 +148,13 @@ def _build_model(scale_pos_weight=1.0):
         enable_categorical=True,
         tree_method="hist",
         random_state=RANDOM_STATE,
-        scale_pos_weight=scale_pos_weight,
     )
 
 
-def _balanced_weighted_log_loss(y_true, y_prob, spw):
-    """Log loss with balanced class weights (w=spw for class 1, w=1 for class 0).
-    Fixed weight used as a comparable evaluation standard across all models."""
-    weights = np.where(np.asarray(y_true) == 1, spw, 1.0)
+def _balanced_weighted_log_loss(y_true, y_prob, fp_weight, fn_weight):
+    """Log loss weighted by (fp_weight, fn_weight) for class 0 and class 1.
+    Consistent with the sample_weight used during training."""
+    weights = np.where(np.asarray(y_true) == 0, fp_weight, fn_weight)
     return float(log_loss(y_true, y_prob, sample_weight=weights))
 
 
@@ -238,34 +237,34 @@ def _build_shared_cv_splits(X, y):
     return list(splitter.split(X, y))
 
 
-def _make_weighted_log_loss_scorer(scale_pos_weight):
-    """Weighted log loss scorer that mirrors XGBoost's scale_pos_weight treatment.
-    Positive class instances are weighted by scale_pos_weight so the CV selection
-    criterion is aligned with the training objective."""
+def _make_weighted_log_loss_scorer(fp_weight, fn_weight):
+    """Weighted log loss scorer aligned with the sample_weight used in training."""
     def _weighted_log_loss(y_true, y_prob):
-        weights = np.where(np.asarray(y_true) == 1, scale_pos_weight, 1.0)
+        weights = np.where(np.asarray(y_true) == 0, fp_weight, fn_weight)
         return log_loss(y_true, y_prob, sample_weight=weights)
     return make_scorer(_weighted_log_loss, needs_proba=True, greater_is_better=False)
 
 
-def _grid_search_and_cross_validate(X, y, cv_splits, scale_pos_weight):
+def _grid_search_and_cross_validate(X, y, cv_splits, fp_weight, fn_weight):
     """Select hyperparameters via GridSearchCV on all training data, then produce
     per-fold OOF predictions using those best params.  No nested CV loop is used;
     the CV folds serve both for hyperparameter selection and per-fold evaluation.
     Final held-out validation is reserved for the out-of-sample test set."""
 
+    sample_weight = np.where(y == 0, fp_weight, fn_weight).astype(float)
+
     # Step 1: GridSearchCV across the outer folds to pick best hyperparameters.
     outer_cv = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
-    scorer = _make_weighted_log_loss_scorer(scale_pos_weight)
+    scorer = _make_weighted_log_loss_scorer(fp_weight, fn_weight)
     gs = GridSearchCV(
-        estimator=_build_model(scale_pos_weight=scale_pos_weight),
+        estimator=_build_model(),
         param_grid=XGB_PARAM_GRID,
         scoring=scorer,
         cv=outer_cv,
         n_jobs=N_JOBS,
         refit=True,
     )
-    gs.fit(X, y)
+    gs.fit(X, y, sample_weight=sample_weight)
     best_params = gs.best_params_
     print("Best params from GridSearchCV: {0}".format(best_params))
     print("Best CV log loss (GridSearchCV): {0:.6f}".format(float(-gs.best_score_)))
@@ -280,9 +279,9 @@ def _grid_search_and_cross_validate(X, y, cv_splits, scale_pos_weight):
         X_tr, X_val = X.iloc[train_idx], X.iloc[val_idx]
         y_tr, y_val = y.iloc[train_idx], y.iloc[val_idx]
 
-        fold_model = _build_model(scale_pos_weight=scale_pos_weight)
+        fold_model = _build_model()
         fold_model.set_params(**best_params)
-        fold_model.fit(X_tr, y_tr)
+        fold_model.fit(X_tr, y_tr, sample_weight=sample_weight[train_idx])
 
         val_prob = fold_model.predict_proba(X_val)[:, 1]
         val_pred = (val_prob >= 0.5).astype(int)
@@ -314,17 +313,21 @@ def main():
 
     X_train = train_model_df[all_features]
     y_train = train_model_df[TARGET_COL].astype(int)
-    scale_pos_weight = float((y_train == 0).sum()) / float((y_train == 1).sum())
-    print("scale_pos_weight: {0:.4f} (n_neg={1}, n_pos={2})".format(
-        scale_pos_weight, int((y_train == 0).sum()), int((y_train == 1).sum())
+    n_neg = float((y_train == 0).sum())
+    n_pos = float((y_train == 1).sum())
+    n_total = n_neg + n_pos
+    fp_weight = n_total / (2 * n_neg)
+    fn_weight = n_total / (2 * n_pos)
+    print("Class weights (balanced): fp_weight={0:.4f}, fn_weight={1:.4f} (n_neg={2}, n_pos={3})".format(
+        fp_weight, fn_weight, int(n_neg), int(n_pos)
     ))
 
     outer_splits = _build_shared_cv_splits(X_train, y_train)
     gs, cv_results, validation_pred_prob, validation_pred_class = _grid_search_and_cross_validate(
-        X_train, y_train, outer_splits, scale_pos_weight
+        X_train, y_train, outer_splits, fp_weight, fn_weight
     )
     validation_metrics = _compute_classification_metrics(y_train, validation_pred_class, validation_pred_prob)
-    validation_metrics["weighted_log_loss"] = _balanced_weighted_log_loss(y_train, validation_pred_prob, scale_pos_weight)
+    validation_metrics["weighted_log_loss"] = _balanced_weighted_log_loss(y_train, validation_pred_prob, fp_weight, fn_weight)
 
     # Final model is the GridSearchCV best estimator already refitted on all training data.
     model = gs.best_estimator_
@@ -332,7 +335,7 @@ def main():
     train_pred_class = model.predict(X_train)
     train_pred_prob = model.predict_proba(X_train)[:, 1]
     train_metrics = _compute_classification_metrics(y_train, train_pred_class, train_pred_prob)
-    train_metrics["weighted_log_loss"] = _balanced_weighted_log_loss(y_train, train_pred_prob, scale_pos_weight)
+    train_metrics["weighted_log_loss"] = _balanced_weighted_log_loss(y_train, train_pred_prob, fp_weight, fn_weight)
 
     fitted_xgb = model
     feature_names = X_train.columns
@@ -362,7 +365,7 @@ def main():
         fh.write("Binary XGBoost fitted on training data with GridSearchCV and single-level CV\n\n")
         fh.write("Training observations used: {0}\n".format(train_model_df.shape[0]))
         fh.write("CV folds: {0}\n".format(CV_FOLDS))
-        fh.write("GridSearchCV over n_estimators, max_depth, learning_rate, colsample_bytree (single-level, not nested)\n")
+        fh.write("GridSearchCV over n_estimators, max_depth, learning_rate, reg_lambda, colsample_bytree (single-level, not nested)\n")
         n_combinations = len(gs.cv_results_["params"])
         fh.write("Grid search combinations: {0}\n".format(n_combinations))
         fh.write("Best CV weighted log loss (GridSearchCV): {0:.6f}\n".format(float(-gs.best_score_)))
