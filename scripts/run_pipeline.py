@@ -3,7 +3,8 @@ run_pipeline.py
 
 Runs the full thesis script pipeline in sequence, including setup, dataset
 construction, exploratory analysis, model estimation, holdout test
-validation, and sensitivity analysis.
+validation, Diebold-Mariano comparison, sensitivity analysis, and continuous
+robustness models.
 
 Run from terminal:
 
@@ -29,8 +30,10 @@ SCRIPT_MODULES = [
     "scripts.21_logit_model_b",
     "scripts.22_lasso_regularCV",
     "scripts.23_XGBoost_regularCV",
+    "scripts.24_Diebold",
     "scripts.30_test_validation",
     "scripts.31_sensitivity_analysis",
+    "scripts.32_continuous_models",
 ]
 
 

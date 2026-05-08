@@ -1,12 +1,21 @@
 """
 31_sensitivity_analysis.py
 
-Runs a sensitivity analysis for the binary classification models under
-alternative false-positive and false-negative weight preferences. The script
-retrains the baseline logit, L1-penalized logit, and XGBoost models using the
-same fixed hyperparameters as the main analysis, varies the class weights
-across predefined scenarios, evaluates each retrained model on the held-out
-test set, and exports comparative metrics and sensitivity plots.
+Sensitivity analysis for the binary classification framework. The script
+re-tunes all hyperparameters under each weight scenario rather than carrying
+forward fixed parameters from the baseline training scripts.
+
+Per-scenario tuning:
+  - Baseline logit (no penalty): no tuning required; refitted with scenario class weights.
+  - L1-penalized logit: C re-selected via LogisticRegressionCV under the
+    scenario class weights (same C grid as script 22).
+  - XGBoost: full grid search over n_estimators, max_depth, learning_rate,
+    reg_alpha, and colsample_bytree under the scenario sample weights (same
+    grid as script 23).
+
+The base-case scenario (fp_weight=1.63, fn_weight=0.72) applies the balanced
+class weights derived from the training data, matching the weighting used in
+scripts 22 and 23, so base-case results are directly comparable to those scripts.
 
 Run from terminal:
 
@@ -16,20 +25,21 @@ Run from terminal:
 from pathlib import Path
 import importlib.util
 
-import joblib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import LogisticRegression, LogisticRegressionCV
 from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
     f1_score,
     log_loss,
+    make_scorer,
     precision_score,
     recall_score,
     roc_auc_score,
 )
+from sklearn.model_selection import GridSearchCV, StratifiedKFold
 from sklearn.pipeline import Pipeline
 from xgboost import XGBClassifier
 
@@ -43,14 +53,24 @@ LOGIT_SCRIPT   = PROJECT_ROOT / "scripts" / "21_logit_model_b.py"
 LASSO_SCRIPT   = PROJECT_ROOT / "scripts" / "22_lasso_regularCV.py"
 XGBOOST_SCRIPT = PROJECT_ROOT / "scripts" / "23_XGBoost_regularCV.py"
 
-LOGIT_MODEL_PATH   = PROJECT_ROOT / "outputs" / "logit_binary_baseline"     / "logit_binary_model.joblib"
-LASSO_MODEL_PATH   = PROJECT_ROOT / "outputs" / "lasso_binary_regularCV"    / "lasso_regularCV_model.joblib"
-XGBOOST_MODEL_PATH = PROJECT_ROOT / "outputs" / "xgboost_binary_regular_cv" / "xgboost_binary_model.joblib"
-
-OUT_DIR = PROJECT_ROOT / "outputs" / "sensitivity_analysis"
+OUT_DIR = PROJECT_ROOT / "outputs" / "sensitivity_analysis_tuned"
 
 CLASSIFICATION_THRESHOLD = 0.5
 RANDOM_STATE = 42
+CV_FOLDS = 5
+N_JOBS = -1
+
+# Same C grid as script 22
+LASSO_CS = np.logspace(-3, 3, 20)
+
+# Same param grid as script 23
+XGB_PARAM_GRID = {
+    "n_estimators":       [100, 200, 300, 500],
+    "max_depth":          [2, 3, 4, 5],              
+    "learning_rate":      [0.01, 0.05, 0.1, 0.3], 
+    "reg_lambda":         [0.5, 1.0, 2.0, 3.0],
+    "colsample_bytree":   [0.5, 0.7, 0.9, 1.0],
+}
 
 # Base case weights reflect class_weight="balanced" from training (derived from class imbalance).
 # Scenarios shift weight between FP (misclassified underperformers) and FN (misclassified outperformers)
@@ -118,10 +138,10 @@ def _run_logit(train_df, test_df, logit_module, fp_weight, fn_weight):
 
     y_prob = pipeline.predict_proba(X_test)[:, 1]
     y_pred = (y_prob >= CLASSIFICATION_THRESHOLD).astype(int)
-    return y_test, y_pred, y_prob
+    return y_test, y_pred, y_prob, {}
 
 
-def _run_lasso(train_df, test_df, lasso_module, chosen_c, fp_weight, fn_weight):
+def _tune_and_run_lasso(train_df, test_df, lasso_module, fp_weight, fn_weight):
     train_model_df, numeric_features, feature_cols, _ = lasso_module._prepare_data(train_df)
     test_model_df,  _,               _,           _ = lasso_module._prepare_data(test_df)
 
@@ -130,26 +150,40 @@ def _run_lasso(train_df, test_df, lasso_module, chosen_c, fp_weight, fn_weight):
     X_test  = test_model_df[feature_cols]
     y_test  = test_model_df[lasso_module.TARGET_COL].astype(int)
 
+    cv_splits = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
     preprocessor = lasso_module._build_preprocessor(numeric_features)
     sample_weight = np.where(y_train == 0, fp_weight, fn_weight).astype(float)
-    model = LogisticRegression(
-        C=chosen_c,
+    cv_model = LogisticRegressionCV(
+        Cs=LASSO_CS,
+        cv=cv_splits,
         penalty="l1",
         solver="saga",
+        scoring="neg_log_loss",
         max_iter=20000,
         random_state=RANDOM_STATE,
+        refit=True,
+        n_jobs=N_JOBS,
     )
-    pipeline = Pipeline([("preprocessor", preprocessor), ("model", model)])
+    pipeline = Pipeline([("preprocessor", preprocessor), ("model", cv_model)])
     pipeline.fit(X_train, y_train, model__sample_weight=sample_weight)
+    chosen_c = float(pipeline.named_steps["model"].C_[0])
+    print("  Lasso chosen C: {0:.6f}".format(chosen_c))
 
     y_prob = pipeline.predict_proba(X_test)[:, 1]
     y_pred = (y_prob >= CLASSIFICATION_THRESHOLD).astype(int)
-    return y_test, y_pred, y_prob
+    return y_test, y_pred, y_prob, {"chosen_C": chosen_c}
 
 
-def _run_xgboost(train_df, test_df, xgb_module, best_params, fp_weight, fn_weight):
+def _make_weighted_log_loss_scorer(fp_weight, fn_weight):
+    def _scorer(y_true, y_prob):
+        weights = np.where(np.asarray(y_true) == 0, fp_weight, fn_weight)
+        return log_loss(y_true, y_prob, sample_weight=weights)
+    return make_scorer(_scorer, needs_proba=True, greater_is_better=False)
+
+
+def _tune_and_run_xgboost(train_df, test_df, xgb_module, fp_weight, fn_weight):
     train_model_df, _, all_features = xgb_module._prepare_model_data(train_df)
-    test_model_df,  _,               _             = xgb_module._prepare_model_data(test_df)
+    test_model_df,  _, _            = xgb_module._prepare_model_data(test_df)
 
     xgb_module._set_categorical_dtypes(train_model_df)
     xgb_module._set_categorical_dtypes(test_model_df)
@@ -160,8 +194,9 @@ def _run_xgboost(train_df, test_df, xgb_module, best_params, fp_weight, fn_weigh
     y_test  = test_model_df[xgb_module.TARGET_COL].astype(int)
 
     sample_weight = np.where(y_train == 0, fp_weight, fn_weight).astype(float)
-    model = XGBClassifier(
-        **best_params,
+    scorer = _make_weighted_log_loss_scorer(fp_weight, fn_weight)
+
+    base_model = XGBClassifier(
         min_child_weight=1,
         gamma=0.0,
         reg_alpha=0.0,
@@ -172,16 +207,32 @@ def _run_xgboost(train_df, test_df, xgb_module, best_params, fp_weight, fn_weigh
         tree_method="hist",
         random_state=RANDOM_STATE,
     )
-    model.fit(X_train, y_train, sample_weight=sample_weight)
+    outer_cv = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
+    gs = GridSearchCV(
+        estimator=base_model,
+        param_grid=XGB_PARAM_GRID,
+        scoring=scorer,
+        cv=outer_cv,
+        n_jobs=N_JOBS,
+        refit=True,
+    )
+    gs.fit(X_train, y_train, sample_weight=sample_weight)
+    best_params = gs.best_params_
+    print("  XGBoost best params: {0}".format(best_params))
+    print("  XGBoost best CV weighted log loss: {0:.6f}".format(float(-gs.best_score_)))
 
-    y_prob = model.predict_proba(X_test)[:, 1]
+    y_prob = gs.best_estimator_.predict_proba(X_test)[:, 1]
     y_pred = (y_prob >= CLASSIFICATION_THRESHOLD).astype(int)
-    return y_test, y_pred, y_prob
+    return y_test, y_pred, y_prob, {
+        "best_params": best_params,
+        "best_cv_score": float(-gs.best_score_),
+    }
 
 
 def _plot_metrics(results_df, out_dir):
     scenario_labels = [s["label"] for s in WEIGHT_SCENARIOS]
     model_names = results_df["model"].unique()
+    base_idx = scenario_labels.index("Base case")
 
     for metric in METRICS:
         fig, ax = plt.subplots(figsize=(10, 6))
@@ -189,20 +240,19 @@ def _plot_metrics(results_df, out_dir):
             sub = results_df[results_df["model"] == model_name]
             sub = sub.set_index("scenario_label").reindex(scenario_labels)
             ax.plot(scenario_labels, sub[metric].values, marker="o", linewidth=2, label=model_name)
-        base_idx = [s["label"] for s in WEIGHT_SCENARIOS].index("Base case")
         ax.axvline(base_idx, color="gray", linestyle="--", linewidth=1, alpha=0.6, label="Base case")
         ax.set_xlabel("Scenario (FP weight → / FN weight ←)", fontsize=11)
         ax.set_ylabel(metric.replace("_", " ").title(), fontsize=11)
         ax.set_title(
             "Sensitivity Analysis — {0} by Weight Scenario\n"
-            "(hyperparameters fixed; retrained under each weight preference)".format(metric.replace("_", " ").title()),
+            "(hyperparameters re-tuned per scenario)".format(metric.replace("_", " ").title()),
             fontsize=11,
         )
         ax.legend(fontsize=10)
         ax.grid(True, alpha=0.3)
         plt.xticks(rotation=15, ha="right")
         fig.tight_layout()
-        fig.savefig(out_dir / "sensitivity_{0}.png".format(metric), dpi=300, bbox_inches="tight")
+        fig.savefig(out_dir / "sensitivity_tuned_{0}.png".format(metric), dpi=300, bbox_inches="tight")
         plt.close(fig)
 
 
@@ -213,76 +263,121 @@ def main():
     test_df  = pd.read_parquet(TEST_PATH)
 
     logit_module = _load_module(LOGIT_SCRIPT,   "logit_model_b")
-    lasso_module = _load_module(LASSO_SCRIPT,   "lasso_model_b")
-    xgb_module   = _load_module(XGBOOST_SCRIPT, "xgboost_model")
-
-    # Extract fixed hyperparameters from saved models
-    saved_lasso  = joblib.load(LASSO_MODEL_PATH)
-    chosen_c     = float(saved_lasso.named_steps["model"].C_[0])
-
-    saved_xgb    = joblib.load(XGBOOST_MODEL_PATH)
-    best_params  = {
-        "n_estimators":    saved_xgb.n_estimators,
-        "max_depth":       saved_xgb.max_depth,
-        "learning_rate":   saved_xgb.learning_rate,
-        "reg_lambda":      saved_xgb.reg_lambda,
-        "colsample_bytree": saved_xgb.colsample_bytree,
-    }
-
-    print("Lasso chosen C: {0:.6f}".format(chosen_c))
-    print("XGBoost best params: {0}".format(best_params))
+    lasso_module = _load_module(LASSO_SCRIPT,   "lasso_regularCV")
+    xgb_module   = _load_module(XGBOOST_SCRIPT, "xgboost_regularCV")
 
     rows = []
+    tuning_rows = []
 
     for scenario in WEIGHT_SCENARIOS:
-        label      = scenario["label"]
-        fp_weight  = scenario["fp_weight"]
-        fn_weight  = scenario["fn_weight"]
+        label     = scenario["label"]
+        fp_weight = scenario["fp_weight"]
+        fn_weight = scenario["fn_weight"]
         print("\nScenario: {0}  (fp={1}, fn={2})".format(label, fp_weight, fn_weight))
 
         model_runners = [
-            ("baseline_logit", lambda fp=fp_weight, fn=fn_weight: _run_logit(train_df, test_df, logit_module, fp, fn)),
-            ("lasso_logit_l1", lambda fp=fp_weight, fn=fn_weight: _run_lasso(train_df, test_df, lasso_module, chosen_c, fp, fn)),
-            ("xgboost",        lambda fp=fp_weight, fn=fn_weight: _run_xgboost(train_df, test_df, xgb_module, best_params, fp, fn)),
+            ("baseline_logit", lambda fp=fp_weight, fn=fn_weight: _run_logit(
+                train_df, test_df, logit_module, fp, fn)),
+            ("lasso_logit_l1", lambda fp=fp_weight, fn=fn_weight: _tune_and_run_lasso(
+                train_df, test_df, lasso_module, fp, fn)),
+            ("xgboost",        lambda fp=fp_weight, fn=fn_weight: _tune_and_run_xgboost(
+                train_df, test_df, xgb_module, fp, fn)),
         ]
 
         for model_name, runner in model_runners:
-            y_test, y_pred, y_prob = runner()
-            metrics = _compute_metrics(y_test, y_pred, y_prob)
+            print("  Running {0}...".format(model_name))
+            y_test, y_pred, y_prob, tuning_info = runner()
+            metrics   = _compute_metrics(y_test, y_pred, y_prob)
             confusion = _confusion_counts(y_test, y_pred)
-            wll = _weighted_log_loss(y_test, y_prob, fp_weight, fn_weight)
+            wll       = _weighted_log_loss(y_test, y_prob, fp_weight, fn_weight)
+
             rows.append({
-                "scenario_label": label,
-                "fp_weight":      fp_weight,
-                "fn_weight":      fn_weight,
-                "model":          model_name,
+                "scenario_label":    label,
+                "fp_weight":         fp_weight,
+                "fn_weight":         fn_weight,
+                "model":             model_name,
                 **metrics,
                 "weighted_log_loss": wll,
                 **confusion,
             })
+
+            tuning_row = {
+                "scenario_label": label,
+                "fp_weight":      fp_weight,
+                "fn_weight":      fn_weight,
+                "model":          model_name,
+            }
+            if model_name == "lasso_logit_l1":
+                tuning_row["lasso_chosen_C"] = tuning_info.get("chosen_C", np.nan)
+            elif model_name == "xgboost":
+                bp = tuning_info.get("best_params", {})
+                tuning_row["xgb_n_estimators"]    = bp.get("n_estimators", np.nan)
+                tuning_row["xgb_max_depth"]        = bp.get("max_depth", np.nan)
+                tuning_row["xgb_learning_rate"]    = bp.get("learning_rate", np.nan)
+                tuning_row["xgb_reg_lambda"]       = bp.get("reg_lambda", np.nan)
+                tuning_row["xgb_colsample_bytree"] = bp.get("colsample_bytree", np.nan)
+                tuning_row["xgb_best_cv_wll"]      = tuning_info.get("best_cv_score", np.nan)
+            tuning_rows.append(tuning_row)
+
             print("  {0}: AUC={1:.4f}  recall={2:.4f}  precision={3:.4f}  F1={4:.4f}".format(
                 model_name, metrics["roc_auc"], metrics["recall"], metrics["precision"], metrics["f1"]
             ))
 
     results_df = pd.DataFrame(rows)
-    results_path = OUT_DIR / "sensitivity_results.csv"
+    tuning_df  = pd.DataFrame(tuning_rows)
+
+    results_path = OUT_DIR / "sensitivity_tuned_results.csv"
+    tuning_path  = OUT_DIR / "sensitivity_tuned_hyperparameters.csv"
+    summary_path = OUT_DIR / "sensitivity_tuned_summary.txt"
+
     results_df.to_csv(results_path, index=False)
+    tuning_df.to_csv(tuning_path, index=False)
 
     _plot_metrics(results_df, OUT_DIR)
 
-    summary_path = OUT_DIR / "sensitivity_summary.txt"
     with open(summary_path, "w", encoding="utf-8") as fh:
-        fh.write("Sensitivity Analysis — Weight Preference Scenarios\n\n")
-        fh.write("Models retrained under each scenario with fixed hyperparameters.\n")
-        fh.write("Lasso C: {0:.6f}\n".format(chosen_c))
-        fh.write("XGBoost params: {0}\n".format(best_params))
+        fh.write("Sensitivity Analysis — Weight Preference Scenarios (Hyperparameters Re-Tuned Per Scenario)\n\n")
+        fh.write("Models re-tuned and retrained under each scenario; no hyperparameters carried over from baseline.\n")
+        fh.write("Lasso C: re-selected via LogisticRegressionCV (Cs=logspace(-3,3,20)) per scenario.\n")
+        fh.write("XGBoost: full GridSearchCV over n_estimators, max_depth, learning_rate, reg_lambda,\n")
+        fh.write("         colsample_bytree per scenario.\n")
+        fh.write("Base case (fp=1.63, fn=0.72) uses balanced class weights from training data,\n")
+        fh.write("matching scripts 22 and 23.\n")
         fh.write("Classification threshold: {0} (fixed)\n\n".format(CLASSIFICATION_THRESHOLD))
+
         fh.write("{:<22} {:>9} {:>9}\n".format("Scenario", "fp_weight", "fn_weight"))
         fh.write("-" * 42 + "\n")
         for s in WEIGHT_SCENARIOS:
             fh.write("{:<22} {:>9.2f} {:>9.2f}\n".format(s["label"], s["fp_weight"], s["fn_weight"]))
         fh.write("\n")
 
+        fh.write("Chosen hyperparameters per scenario\n")
+        fh.write("-" * 60 + "\n")
+        for scenario in WEIGHT_SCENARIOS:
+            label = scenario["label"]
+            fh.write("Scenario: {0}\n".format(label))
+            sub = tuning_df[tuning_df["scenario_label"] == label]
+
+            lasso_row = sub[sub["model"] == "lasso_logit_l1"]
+            if not lasso_row.empty:
+                val = lasso_row.iloc[0].get("lasso_chosen_C", np.nan)
+                if not pd.isna(val):
+                    fh.write("  Lasso chosen C: {0:.6f}\n".format(float(val)))
+
+            xgb_row = sub[sub["model"] == "xgboost"]
+            if not xgb_row.empty:
+                r = xgb_row.iloc[0]
+                if not pd.isna(r.get("xgb_n_estimators", np.nan)):
+                    fh.write("  XGBoost n_estimators:    {0}\n".format(int(r["xgb_n_estimators"])))
+                    fh.write("  XGBoost max_depth:        {0}\n".format(int(r["xgb_max_depth"])))
+                    fh.write("  XGBoost learning_rate:    {0}\n".format(r["xgb_learning_rate"]))
+                    fh.write("  XGBoost reg_lambda:       {0}\n".format(r["xgb_reg_lambda"]))
+                    fh.write("  XGBoost colsample_bytree: {0}\n".format(r["xgb_colsample_bytree"]))
+                    fh.write("  XGBoost best CV weighted log loss: {0:.6f}\n".format(float(r["xgb_best_cv_wll"])))
+            fh.write("\n")
+
+        fh.write("Test-set metrics per scenario\n")
+        fh.write("=" * 60 + "\n")
         for scenario in WEIGHT_SCENARIOS:
             label = scenario["label"]
             fh.write("Scenario: {0}  (fp={1}, fn={2})\n".format(
@@ -304,12 +399,13 @@ def main():
                 ))
 
         fh.write("\nNote: Holdout test set used for all evaluation.\n")
-        fh.write("Hyperparameters held fixed — only class weights vary across scenarios.\n")
+        fh.write("Hyperparameters re-tuned per scenario — both class weighting and regularisation vary.\n")
 
-    print("\nSensitivity analysis complete.")
-    print("Saved results to:  {0}".format(results_path))
-    print("Saved summary to:  {0}".format(summary_path))
-    print("Saved plots to:    {0}".format(OUT_DIR))
+    print("\nSensitivity analysis (tuned) complete.")
+    print("Saved results to:     {0}".format(results_path))
+    print("Saved hyperparams to: {0}".format(tuning_path))
+    print("Saved summary to:     {0}".format(summary_path))
+    print("Saved plots to:       {0}".format(OUT_DIR))
 
 
 if __name__ == "__main__":
