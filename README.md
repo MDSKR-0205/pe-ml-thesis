@@ -1,42 +1,48 @@
-# Private Equity Fund Performance - Machine Learning Thesis
+# Private Equity Fund Performance Prediction
 
-This repository contains the data pipeline, exploratory analysis, model
-estimation scripts, and evaluation code used in the Master's thesis on
-predicting private equity fund performance using machine learning.
+This repository contains the empirical code for a Master's thesis at Copenhagen
+Business School on whether machine learning methods can help predict private
+equity fund performance. The project builds a fund-level modeling dataset,
+constructs macroeconomic and private equity market predictors, estimates the
+main binary classification models, and produces the tables, figures, validation
+results, and robustness checks used in the thesis.
 
-The project is organized so the thesis workflow can be reproduced from raw
-input files through final model comparison and sensitivity analysis.
+The repository is intended to make the empirical workflow transparent and
+reproducible for supervisors, examiners, and co-authors. Starting from the raw
+Excel files in `data/raw/`, the pipeline can rebuild the processed dataset,
+rerun the exploratory analysis, estimate the models, evaluate holdout
+performance, and generate robustness outputs.
 
-## Quick Start
+## Research Purpose
 
-1. Create and activate a virtual environment:
+The thesis studies the prediction of private equity fund performance using
+fund characteristics, macroeconomic variables, and private equity market
+conditions observed around each fund's vintage year.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
+The main empirical framework is a binary classification problem:
 
-2. Install dependencies:
+- Target: whether a fund's `NET IRR (%)` exceeds the thesis threshold of 7.7%.
+- Main models: baseline logistic regression, L1-penalized logistic regression,
+  and XGBoost classification.
+- Evaluation: five-fold cross-validation during training and final comparison
+  on a held-out 20% test set.
 
-```bash
-python -m scripts.00_setup_environment
-```
+The repository also includes robustness and supporting analyses:
 
-3. Run the full pipeline:
+- Lag-depth diagnostics for macroeconomic and market variables.
+- Diebold-Mariano-style predictive loss comparisons.
+- Sensitivity analysis under alternative false-positive and false-negative
+  weighting schemes.
+- Continuous Net IRR robustness models using OLS, L1-penalized linear
+  regression, and XGBoost regression.
 
-```bash
-python -m scripts.run_pipeline
-```
-
-## Project Structure
+## Repository Structure
 
 ```text
 pe-ml-thesis/
 ├── data/
-│   ├── raw/                  # Input Excel files placed here manually
-│   └── processed/            # Generated processed dataset
-├── notebooks/
-│   └── scratch.py            # Temporary exploration code
+│   ├── raw/                  # Raw Excel input files
+│   └── processed/            # Generated processed modeling dataset
 ├── outputs/                  # Generated tables, figures, models, and diagnostics
 ├── scripts/                  # Reproducible workflow scripts
 │   ├── 00_setup_environment.py
@@ -52,144 +58,113 @@ pe-ml-thesis/
 │   ├── 21_logit_model_b.py
 │   ├── 22_lasso_regularCV.py
 │   ├── 23_XGBoost_regularCV.py
+│   ├── 24_Diebold.py
 │   ├── 30_test_validation.py
 │   ├── 31_sensitivity_analysis.py
+│   ├── 32_continuous_models.py
 │   ├── 99_preview_dataset.py
 │   ├── XX_elasticnet_model_b.py
 │   ├── run_pipeline.py
 │   └── README.md
-├── src/                      # Shared utility and dataset-building modules
-│   ├── __init__.py
-│   ├── build_dataset.py
-│   ├── config.py
-│   ├── io.py
-│   ├── main.py
-│   └── validate.py
+├── src/                      # Shared dataset-building and validation utilities
+├── notebooks/                # Scratch exploration
 ├── requirements.txt
 └── README.md
 ```
 
+The script-specific README in `scripts/README.md` gives a more detailed
+description of each script and the recommended run sequences.
+
 ## Required Input Data
 
-Place the following files in `data/raw/`:
+The pipeline expects the following raw files in `data/raw/`:
 
 - `Fund_data.xlsx`
 - `Macro_data.xlsx`
 - `PE_market_data.xlsx`
 
-These raw files are included in the repository.
+These files provide the fund-level observations, macroeconomic variables, and
+private equity market variables used to construct the final modeling dataset.
 
-## Main Workflow
-
-The core workflow is:
-
-1. Set up the Python environment
-2. Build the processed modeling dataset
-3. Align region-specific macroeconomic and PE market variables
-4. Produce EDA tables and figures
-5. Create train and test datasets
-6. Estimate the binary classification models
-7. Compare the models on the held-out test set
-8. Run sensitivity analysis
-
-## Full Pipeline
-
-To run the full script sequence in order:
-
-```bash
-python -m scripts.run_pipeline
-```
-
-This executes:
-
-1. `scripts.00_setup_environment`
-2. `scripts.01_build`
-3. `scripts.02_align_region_variables`
-4. `scripts.10_eda_target`
-5. `scripts.11_generate_data_overview`
-6. `scripts.12_eda_desc`
-7. `scripts.13_eda_pe_market_hist`
-8. `scripts.14_macro_timeseries_plots`
-9. `scripts.15_lag_tests`
-10. `scripts.20_train_test`
-11. `scripts.21_logit_model_b`
-12. `scripts.22_lasso_regularCV`
-13. `scripts.23_XGBoost_regularCV`
-14. `scripts.30_test_validation`
-15. `scripts.31_sensitivity_analysis`
-
-The pipeline stops immediately if any script fails.
-
-## Manual Run Order
-
-If you prefer to run the workflow step by step, use:
-
-```bash
-python -m scripts.00_setup_environment
-python -m scripts.01_build
-python -m scripts.02_align_region_variables
-python -m scripts.10_eda_target
-python -m scripts.11_generate_data_overview
-python -m scripts.12_eda_desc
-python -m scripts.13_eda_pe_market_hist
-python -m scripts.14_macro_timeseries_plots
-python -m scripts.15_lag_tests
-python -m scripts.20_train_test
-python -m scripts.21_logit_model_b
-python -m scripts.22_lasso_regularCV
-python -m scripts.23_XGBoost_regularCV
-python -m scripts.30_test_validation
-python -m scripts.31_sensitivity_analysis
-```
-
-## Script Categories
-
-### Data Construction
-
-- `00_setup_environment.py`: Installs dependencies from `requirements.txt`.
-- `01_build.py`: Builds the processed modeling dataset.
-- `02_align_region_variables.py`: Adds region-aligned macroeconomic and PE market variables.
-
-### Exploratory Analysis and Thesis Outputs
-
-- `10_eda_target.py`: Target-variable summary table and scatter plots used in thesis section 4.2.1.
-- `11_generate_data_overview.py`: Descriptive tables for the thesis data overview section.
-- `12_eda_desc.py`: Raw and `ln`-transformed histograms for fund-level variables used in Appendix A.1.
-- `13_eda_pe_market_hist.py`: Raw and log-difference PE market time-series plots used in Appendix A.2.
-- `14_macro_timeseries_plots.py`: Macroeconomic time-series plots used in Appendix A.3.
-- `15_lag_tests.py`: Lag-depth selection for the OLS benchmark model used in thesis section 4.2.4.
-
-### Model Estimation and Evaluation
-
-- `20_train_test.py`: Creates the train/test split and target summary outputs.
-- `21_logit_model_b.py`: Baseline binary logistic regression model described in thesis section 5.2.1.
-- `22_lasso_regularCV.py`: L1-penalized binary logistic regression described in thesis section 5.2.2.
-- `23_XGBoost_regularCV.py`: Binary XGBoost model estimated with regular single-level cross-validation.
-- `30_test_validation.py`: Holdout test evaluation across the trained models.
-- `31_sensitivity_analysis.py`: Sensitivity analysis under alternative FP/FN weighting schemes.
-
-### Supporting Scripts
-
-- `99_preview_dataset.py`: Quick preview of the processed Parquet dataset.
-- `XX_elasticnet_model_b.py`: Elastic net comparison used to assess whether L1 or L2 regularization was more appropriate for the classification model.
-
-## Main Dataset
-
-The main processed dataset used throughout the project is:
+The main generated dataset is:
 
 ```text
 data/processed/modeling_dataset.parquet
 ```
 
-Most scripts assume this file already exists.
+Most downstream scripts assume this processed file already exists.
 
-## Notes
+## How To Reproduce The Analysis
 
-- Run commands from the repository root.
-- Many scripts depend on outputs created by earlier scripts.
-- The `scripts/README.md` file contains a script-focused overview of the same pipeline.
+Run commands from the repository root.
 
-## Author
+1. Create and activate a virtual environment:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+2. Install dependencies:
+
+```bash
+python -m scripts.00_setup_environment
+```
+
+3. Run the full empirical pipeline:
+
+```bash
+python -m scripts.run_pipeline
+```
+
+The full runner executes dataset construction, EDA outputs, train/test split,
+model estimation, holdout validation, Diebold-Mariano comparison, sensitivity
+analysis, and continuous robustness models. It stops immediately if any step
+fails.
+
+## Main Workflow
+
+The empirical workflow is organized as follows:
+
+1. Build the processed fund-level modeling dataset from raw Excel inputs.
+2. Align macroeconomic and private equity market variables by vintage year and
+   geographic region.
+3. Generate descriptive statistics, target diagnostics, and time-series plots.
+4. Create an 80/20 train/test split and define the binary Net IRR target.
+5. Estimate the three main binary models:
+   - baseline logistic regression,
+   - L1-penalized logistic regression,
+   - XGBoost classification.
+6. Evaluate the trained models on the held-out test set.
+7. Run robustness checks and supporting comparisons.
+
+## Key Outputs
+
+Generated outputs are written to `outputs/`. Important output groups include:
+
+- `outputs/eda/`: descriptive tables and figures for the data section and appendices.
+- `outputs/train_test/`: train/test datasets and target summary statistics.
+- `outputs/logit_binary_baseline/`: baseline logistic regression outputs.
+- `outputs/lasso_binary_regularCV/`: L1-logistic regression tuning, coefficients, and diagnostics.
+- `outputs/xgboost_binary_regular_cv/`: XGBoost tuning, feature importance, and diagnostics.
+- `outputs/test_validation/`: held-out test-set comparison of the main binary models.
+- `outputs/sensitivity_analysis_tuned/`: sensitivity analysis under alternative weighting schemes.
+- `outputs/diebold_mariano/`: predictive loss comparison outputs.
+- `outputs/continuous_models/`: continuous Net IRR robustness results.
+
+## Notes For Reviewers
+
+- The scripts are designed to be run from the repository root using
+  `python -m scripts.<script_name>`.
+- The main binary model workflow is independent of the continuous robustness
+  script; `32_continuous_models.py` does not alter the processed dataset or the
+  binary model outputs.
+- Files prefixed with `XX_` are supporting or experimental scripts, not part of
+  the main pipeline.
+- Because the models are estimated from scratch, running the full pipeline can
+  take time, especially the XGBoost grid search and sensitivity analysis.
+
+## Authors
 
 Mads Sogaard Kristensen and Erik Sverker Nilsson  
 MSc Applied Economics and Finance  
