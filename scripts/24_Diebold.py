@@ -45,8 +45,8 @@ CLASSIFICATION_THRESHOLD = 0.5
 
 # Base case weights — consistent with class_weight="balanced" in scripts 21/22
 # and the sample_weight formula in script 23 (n_total / (2 * n_class))
-FP_WEIGHT = 1.63  # weight on class 0 observations
-FN_WEIGHT = 0.72  # weight on class 1 observations
+FP_WEIGHT = 1.627604  # weight on class 0 observations
+FN_WEIGHT = 0.721709  # weight on class 1 observations
 
 
 def _load_module(module_path, module_name):
